@@ -740,6 +740,21 @@ provision_api_server_key() {
     # `${HERMES_API_KEY:?}` resolves at `docker compose up -d` time.
     export HERMES_API_KEY="$API_SERVER_KEY"
 
+    # Persist HERMES_API_KEY to the docker-compose .env files so ANY
+    # `docker compose up -d` invocation — from any shell, with or without
+    # HERMES_API_KEY in scope — picks up the key. Docker compose auto-loads
+    # .env from the project directory at compose-up time; this single dual-
+    # file write closes the silent-empty failure mode that bit the standalone
+    # streamlit-ui-stack compose (which used ${HERMES_API_KEY:-} — silent
+    # default). See write_hermes_api_key_to_compose_env() for the file list
+    # and idempotency contract. INFRA_DIR is set by main() before this
+    # function is called, so it's safe to read here.
+    if [ -n "${INFRA_DIR:-}" ] && [ -d "$INFRA_DIR" ]; then
+        write_hermes_api_key_to_compose_env "$HERMES_API_KEY"
+    else
+        log_warn "INFRA_DIR unset or missing; skipping HERMES_API_KEY .env persistence (Agent Chat will fail on subsequent container recreation)"
+    fi
+
     # ---- 2. api_server.host: 0.0.0.0 in ~/.hermes/config.yaml ----
     if [ ! -f "$config_yaml" ]; then
         log_warn "$config_yaml does not exist; skipping api_server host binding. Streamlit Agent Chat may not be reachable from the streamlit-ui container."
@@ -803,6 +818,92 @@ YAML
     fi
 
     log_info "HERMES_API_KEY exported to this shell env; docker compose up -d will inherit it"
+}
+
+# write_hermes_api_key_to_compose_env <api_key_value>
+# Persist HERMES_API_KEY to the docker-compose .env files so that ANY
+# `docker compose up -d` invocation — from any shell, with or without
+# HERMES_API_KEY in scope — picks up the key at compose-up time.
+#
+# Why this exists:
+#   The bootstrap's `export HERMES_API_KEY="$API_SERVER_KEY"` only lives in
+#   the running bootstrap shell. Any subsequent container recreation that
+#   happens outside that shell (operator manual `docker compose up -d`,
+#   force-recreate, an upgrade script that doesn't source ~/.hermes/.env)
+#   silently produces a streamlit-ui container with empty HERMES_API_KEY
+#   when the compose uses `${HERMES_API_KEY:-}`. That breaks Agent Chat
+#   and the user sees "Hermes auth failed. HERMES_API_KEY is missing or
+#   rejected by the gateway" until they manually restart with the var in
+#   scope.
+#
+# Where we write:
+#   $INFRA_DIR/.env                       — top-level compose (adminlm project)
+#                                          reads it via auto-loaded .env
+#   $INFRA_DIR/streamlit-ui-stack/.env    — standalone compose (streamlit-ui-stack
+#                                          project) reads it via auto-loaded .env
+#   Both are needed because docker compose loads .env from the project
+#   directory (default = directory of the compose file passed with -f),
+#   NOT from the parent repo. Without the dual write, force-recreating
+#   via the standalone compose would still silently empty the key.
+#
+# Idempotency:
+#   - File missing: create with a header + the HERMES_API_KEY line.
+#   - File present, HERMES_API_KEY= missing: append the line.
+#   - File present, HERMES_API_KEY= present: replace in place (rotation).
+#   - All other entries (GRAFANA_PASSWORD, GITHUB_PERSONAL_ACCESS_TOKEN,
+#     etc.) are preserved untouched.
+#   - chmod 600 — the key is the agent-chat auth credential.
+write_hermes_api_key_to_compose_env() {
+    local api_key="$1"
+    local env_files=(
+        "$INFRA_DIR/.env"
+        "$INFRA_DIR/streamlit-ui-stack/.env"
+    )
+    local written=0 skipped=0
+
+    for env_file in "${env_files[@]}"; do
+        local env_dir
+        env_dir="$(dirname "$env_file")"
+        if [ ! -d "$env_dir" ]; then
+            log_warn "  ! $env_dir does not exist; skipping HERMES_API_KEY write to $env_file"
+            skipped=$((skipped + 1))
+            continue
+        fi
+
+        # Create with header if missing — operators may have other vars
+        # (GRAFANA_PASSWORD, GITHUB_PERSONAL_ACCESS_TOKEN, ...) that we
+        # must NOT clobber. Header marks the file as auto-generated.
+        if [ ! -f "$env_file" ]; then
+            printf '# AdminLM compose .env (managed by bootstrap.sh)\n# HERMES_API_KEY below is auto-generated from API_SERVER_KEY in\n# /home/ansible/.hermes/.env. Do not edit by hand — bootstrap rewrites\n# on every run.\n\n' > "$env_file"
+        fi
+
+        # Replace existing HERMES_API_KEY= line (rotation) or append
+        # (first-write). Use python for safe substitution so we don't
+        # have to worry about sed/escape edge cases in the key value.
+        if grep -q '^HERMES_API_KEY=' "$env_file" 2>/dev/null; then
+            python3 - "$env_file" "$api_key" << 'PYEOF'
+import sys
+path, new_val = sys.argv[1], sys.argv[2]
+with open(path) as f:
+    lines = f.readlines()
+out = []
+for line in lines:
+    if line.startswith('HERMES_API_KEY='):
+        out.append(f'HERMES_API_KEY={new_val}\n')
+    else:
+        out.append(line)
+with open(path, 'w') as f:
+    f.writelines(out)
+PYEOF
+        else
+            printf '\n# Hermes gateway key (API_SERVER_KEY from /home/ansible/.hermes/.env).\n# streamlit-ui Agent Chat sends this as a Bearer token to the gateway\n# on every /v1/responses call. Rotation: bootstrap rewrites on every run.\nHERMES_API_KEY=%s\n' "$api_key" >> "$env_file"
+        fi
+        chmod 600 "$env_file"
+        log_success "  ✓ HERMES_API_KEY written to $env_file (len=${#api_key})"
+        written=$((written + 1))
+    done
+
+    log_info "HERMES_API_KEY persisted: written=$written skipped=$skipped"
 }
 
 # ============================================

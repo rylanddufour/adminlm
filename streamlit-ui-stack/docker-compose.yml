@@ -153,12 +153,18 @@ services:
       # streamlit-ui talks to it over host.docker.internal:8642. The
       # API key is the 64-char hex API_SERVER_KEY from
       # /home/ansible/.hermes/.env on the VM. On a clean v1.0 deploy
-      # bootstrap.sh should set HERMES_API_KEY from that file via a
-      # `secrets:` block — but for the Card 5 reconcile we set it
-      # directly in the customer's .env so the operator can rotate the
-      # gateway key without rebuilding the image.
+      # bootstrap.sh writes HERMES_API_KEY to ~/adminlm/.env AND
+      # ~/adminlm/streamlit-ui-stack/.env from API_SERVER_KEY so any
+      # `docker compose up -d` invocation — bootstrap, manual, or upgrade
+      # helper — picks it up automatically (docker compose auto-loads
+      # .env from the project directory). The :? fail-loud substitution
+      # below catches a regression where the .env write was skipped or
+      # the var was deleted: empty HERMES_API_KEY silently produces an
+      # Agent Chat that 401s on every request, so refuse to start the
+      # container instead. To rotate: re-run bootstrap.sh (it rewrites
+      # both .env files from API_SERVER_KEY).
       - HERMES_API_BASE_URL=${HERMES_API_BASE_URL:-http://host.docker.internal:8642/v1}
-      - HERMES_API_KEY=${HERMES_API_KEY:-}
+      - HERMES_API_KEY=${HERMES_API_KEY:?HERMES_API_KEY is required for Agent Chat — bootstrap.sh must write it to ~/adminlm/.env (top-level compose) and ~/adminlm/streamlit-ui-stack/.env (this compose) from API_SERVER_KEY in ~/.hermes/.env}
       - HERMES_MODEL=${HERMES_MODEL:-minimax/minimax-m3}
       - HERMES_PROFILE=${HERMES_PROFILE:-it_admin}
       # ---- Loki logger output dir ----
