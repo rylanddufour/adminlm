@@ -3608,6 +3608,46 @@ except Exception:
 }
 
 # ============================================
+# Install Upgrade Helper (adminlm-upgrade)
+# ============================================
+# Deploys scripts/adminlm-upgrade.sh from the cloned repo to
+# $INSTALL_BASE_DIR/adminlm/adminlm-upgrade, making it the canonical
+# "check for and install updates" entry point on a customer box.
+#
+# Behaviors of the helper itself (see scripts/adminlm-upgrade.sh):
+#   - adminlm-upgrade              # check only
+#   - adminlm-upgrade --install    # apply (prompts unless --yes)
+#   - adminlm-upgrade --yes        # unattended
+#   - adminlm-upgrade --rollback   # restore previous install
+#
+# Idempotent — overwrites on every bootstrap run so the helper stays in
+# sync with the shipped version. Also handles the pre-rebrand path
+# rename (~/AIAMSBS → ~/adminlm) on first use, and migrates the old
+# AIAMSBS.git origin URL to the current adminlm.git remote.
+#
+# Reference: BACKLOG #81 (the original "4-option delivery + upgrade
+# path" design conversation). This MVP implements option A (smart
+# installer, no release tarball) — sparse-checkout / CUSTOMER_MANIFEST
+# is a separate follow-up.
+install_upgrade_helper() {
+    local infra_dir="${INFRA_DIR:?INFRA_DIR not set — main() must clone repo first}"
+    local src="$infra_dir/scripts/adminlm-upgrade.sh"
+    local dst="$infra_dir/adminlm-upgrade"
+
+    if [ ! -f "$src" ]; then
+        log_warn "adminlm-upgrade.sh source not found at $src; skipping"
+        return 0
+    fi
+
+    log_info "Installing adminlm-upgrade helper to $dst..."
+    cp "$src" "$dst"
+    chmod +x "$dst"
+    chmod u+rwX,go-rwx "$dst"
+
+    log_success "adminlm-upgrade installed (run ~/adminlm/adminlm-upgrade to check for updates)"
+}
+
+# ============================================
 # Main
 # ============================================
 
@@ -3750,6 +3790,14 @@ main() {
     register_kb_mcp "default"
     register_kb_mcp "it_admin"
     install_kb_mcp_skill
+
+    # MVP upgrade helper (BACKLOG #81 — Option A implementation). Deploys
+    # scripts/adminlm-upgrade.sh to ~/adminlm/adminlm-upgrade so a customer
+    # (or operator on their behalf) can run `adminlm-upgrade` to check for
+    # and install updates. The helper itself handles the ~/AIAMSBS →
+    # ~/adminlm rename and the AIAMSBS.git → adminlm.git remote migration
+    # on first use. Idempotent.
+    install_upgrade_helper
 
     # BACKLOG #64, Card 7: customer-facing services. Both deploy functions
     # run unconditionally — these services ship with the main stack. Order
