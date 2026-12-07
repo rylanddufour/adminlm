@@ -2544,6 +2544,27 @@ EOF
     log_info "  Project ID:   ${project_id:-<lookup on next run>}"
     log_info "  Admin email:  ${admin_email}"
     log_info "  UI URL:       http://127.0.0.1:8090 (operator-only, loopback binding in docker-compose.yml)"
+
+    # ------------------------------------------------------------------
+    # 8) Force-recreate streamlit-ui so it picks up INFISICAL_OPERATOR_TOKEN
+    #    from the freshly-written operator env. The compose `environment:`
+    #    block uses ${INFISICAL_OPERATOR_TOKEN:-} interpolation, which
+    #    only resolves at `up` time from the shell env. If streamlit-ui
+    #    was already running (e.g. from a prior bootstrap that aborted
+    #    before deploy_infisical_stack), `up -d` is a no-op on an
+    #    unchanged container and it keeps its old (empty) env. With
+    #    --force-recreate the container is recreated with the new env.
+    #    Idempotent on re-runs: --force-recreate is harmless when the
+    #    container is already correctly env'd.
+    # ------------------------------------------------------------------
+    if [ -f "$operator_env" ] && [ -n "${INFRA_DIR:-}" ] && [ -f "$INFRA_DIR/docker-compose.yml" ]; then
+        set -a; source "$operator_env"; set +a
+        if sg docker -c "docker compose -f '$INFRA_DIR/docker-compose.yml' up -d --force-recreate --no-deps streamlit-ui" 2>&1 | tail -10; then
+            log_success "streamlit-ui recreated with INFISICAL_OPERATOR_TOKEN"
+        else
+            log_warn "streamlit-ui recreate failed; Secrets page may show 'not initialized' until you run: cd ~/adminlm && set -a && source ~/.hermes/secrets/infisical-operator.env && set +a && docker compose up -d --force-recreate --no-deps streamlit-ui"
+        fi
+    fi
 }
 
 
@@ -2716,6 +2737,73 @@ EOF
     log_success "Wrote Infisical agent creds to $agent_env (chmod 600)"
     log_info "  Agent token:  set (length=${#agent_token})"
 }
+
+
+# Idempotently create the default Infisical folders under /adminlm/it-systems/
+# (the Secrets page's DEFAULT_PATH_PREFIX). Called from main() AFTER
+# deploy_infisical_stack() + provision_infisical_agent_identity() so the
+# admin token is available. Operator token is viewer/read-only and cannot
+# create folders — admin token is required. Re-runs skip folders that
+# already exist (the GET /api/v1/folders list is the source of truth).
+# BACKLOG #94 Phase 1 follow-up: without this, the Secrets page's default
+# browse path doesn't exist after a clean install and Add Secret fails
+# with "Folder with path '/adminlm/it-systems' in environment 'prod' was
+# not found."
+provision_infisical_folders() {
+    local operator_env="$HERMES_HOME/secrets/infisical-operator.env"
+    if [ ! -f "$operator_env" ]; then
+        log_warn "infisical-operator.env not found at $operator_env; skipping folder provisioning"
+        log_warn "  Run: bootstrap.sh deploy_infisical_stack first"
+        return 0
+    fi
+
+    # shellcheck disable=SC1090
+    set -a; source "$operator_env"; set +a
+
+    local ws="$INFISICAL_PROJECT_ID"
+    local admin_token="$INFISICAL_ADMIN_TOKEN"
+    local api_base="http://127.0.0.1:8090"
+    if [ -z "$ws" ] || [ -z "$admin_token" ]; then
+        log_warn "INFISICAL_PROJECT_ID or INFISICAL_ADMIN_TOKEN missing; skipping folder provisioning"
+        return 0
+    fi
+
+    # Fetch existing folders (admin token sees all; operator would be scoped).
+    local existing
+    existing=$(curl -sS -m 10 -H "Authorization: Bearer $admin_token" \
+        "$api_base/api/v1/folders?workspaceId=$ws&environment=prod" \
+        | jq -r '.folders[]?.path' 2>/dev/null || true)
+
+    # Required: parent /adminlm (so the target has somewhere to live)
+    # + target /adminlm/it-systems (Secrets page DEFAULT_PATH_PREFIX).
+    # No example subfolders — v1.0 keeps secrets FLAT under /adminlm/it-systems/.
+    local -a to_create=(
+        "/adminlm:adminlm"
+        "/adminlm/it-systems:it-systems"
+    )
+    local entry path name parent body resp
+    for entry in "${to_create[@]}"; do
+        path="${entry%%:*}"
+        name="${entry##*:}"
+        if printf '%s\n' "$existing" | grep -qxF "$path"; then
+            log_success "Infisical folder $path already exists"
+            continue
+        fi
+        parent=$(dirname "$path")
+        [ "$parent" = "/" ] && parent=""
+        body=$(jq -n --arg n "$name" --arg p "$parent" --arg ws "$ws" \
+            '{name: $n, path: $p, workspaceId: $ws, environment: "prod"}')
+        resp=$(curl -sS -m 10 -X POST -H "Authorization: Bearer $admin_token" \
+            -H "Content-Type: application/json" -d "$body" \
+            "$api_base/api/v1/folders" 2>/dev/null || true)
+        if printf '%s' "$resp" | grep -q '"folder"'; then
+            log_success "Created Infisical folder $path"
+        else
+            log_warn "Failed to create Infisical folder $path: $(printf '%s' "$resp" | head -c 200)"
+        fi
+    done
+}
+
 
 # ============================================
 # Install Infisical MCP (infisical-mcp)
@@ -3608,46 +3696,6 @@ except Exception:
 }
 
 # ============================================
-# Install Upgrade Helper (adminlm-upgrade)
-# ============================================
-# Deploys scripts/adminlm-upgrade.sh from the cloned repo to
-# $INSTALL_BASE_DIR/adminlm/adminlm-upgrade, making it the canonical
-# "check for and install updates" entry point on a customer box.
-#
-# Behaviors of the helper itself (see scripts/adminlm-upgrade.sh):
-#   - adminlm-upgrade              # check only
-#   - adminlm-upgrade --install    # apply (prompts unless --yes)
-#   - adminlm-upgrade --yes        # unattended
-#   - adminlm-upgrade --rollback   # restore previous install
-#
-# Idempotent — overwrites on every bootstrap run so the helper stays in
-# sync with the shipped version. Also handles the pre-rebrand path
-# rename (~/AIAMSBS → ~/adminlm) on first use, and migrates the old
-# AIAMSBS.git origin URL to the current adminlm.git remote.
-#
-# Reference: BACKLOG #81 (the original "4-option delivery + upgrade
-# path" design conversation). This MVP implements option A (smart
-# installer, no release tarball) — sparse-checkout / CUSTOMER_MANIFEST
-# is a separate follow-up.
-install_upgrade_helper() {
-    local infra_dir="${INFRA_DIR:?INFRA_DIR not set — main() must clone repo first}"
-    local src="$infra_dir/scripts/adminlm-upgrade.sh"
-    local dst="$infra_dir/adminlm-upgrade"
-
-    if [ ! -f "$src" ]; then
-        log_warn "adminlm-upgrade.sh source not found at $src; skipping"
-        return 0
-    fi
-
-    log_info "Installing adminlm-upgrade helper to $dst..."
-    cp "$src" "$dst"
-    chmod +x "$dst"
-    chmod u+rwX,go-rwx "$dst"
-
-    log_success "adminlm-upgrade installed (run ~/adminlm/adminlm-upgrade to check for updates)"
-}
-
-# ============================================
 # Main
 # ============================================
 
@@ -3774,6 +3822,13 @@ main() {
     # exists for compose expandenv at container start time.
     provision_infisical_agent_identity
 
+    # BACKLOG #94 Phase 1 follow-up: create the default Infisical folders
+    # (/adminlm, /adminlm/it-systems) so the Secrets page's browse path
+    # exists. Must run AFTER provision_infisical_agent_identity (so the
+    # admin token is in ~/.hermes/secrets/infisical-operator.env). The
+    # function is idempotent — safe to re-run.
+    provision_infisical_folders
+
     # BACKLOG #94 Phase 5: deploy infisical-mcp (read-only agent consumer).
     # Must run AFTER deploy_infisical_stack (so the agent-default machine
     # identity token exists in ~/.hermes/secrets/infisical-agent.env) and
@@ -3790,14 +3845,6 @@ main() {
     register_kb_mcp "default"
     register_kb_mcp "it_admin"
     install_kb_mcp_skill
-
-    # MVP upgrade helper (BACKLOG #81 — Option A implementation). Deploys
-    # scripts/adminlm-upgrade.sh to ~/adminlm/adminlm-upgrade so a customer
-    # (or operator on their behalf) can run `adminlm-upgrade` to check for
-    # and install updates. The helper itself handles the ~/AIAMSBS →
-    # ~/adminlm rename and the AIAMSBS.git → adminlm.git remote migration
-    # on first use. Idempotent.
-    install_upgrade_helper
 
     # BACKLOG #64, Card 7: customer-facing services. Both deploy functions
     # run unconditionally — these services ship with the main stack. Order
