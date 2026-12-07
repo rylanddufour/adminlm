@@ -8,7 +8,7 @@ tools, all GET-only, all authenticated with the **agent's read-only token**
 
 A FastMCP server (Python, ~485 lines) that fronts the Infisical REST API
 and exposes a small, audited tool surface to the agent. The container is
-bound to `127.0.0.1:8003` — loopback only, never customer-reachable.
+bound to `127.0.0.1:8004` — loopback only, never customer-reachable.
 
 ## Tools
 
@@ -96,7 +96,7 @@ Keep these two in lockstep when bumping Infisical versions.
 ## Deployment
 
 Container: `infisical-mcp`. Image: `adminlm_infisical-mcp`. Bound
-`127.0.0.1:8003:8003` (loopback only). Networks: shared `monitoring`
+`127.0.0.1:8004:8004` (loopback only). Networks: shared `monitoring`
 and `infisical` so it can reach `infisical:8090` by container name.
 
 `/health` endpoint returns 200 — used by docker-compose healthcheck and

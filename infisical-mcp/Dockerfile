@@ -6,7 +6,7 @@
 # operator token — least-privilege separation of concerns). All HTTP calls
 # are GET only; no write endpoints are exposed.
 #
-# The container is bound to 127.0.0.1:8003 on the host (see docker-compose.yml)
+# The container is bound to 127.0.0.1:8004 on the host (see docker-compose.yml)
 # so the customer's network cannot reach it directly. Hermes profiles that
 # want to call this MCP must do so from the AdminLM host (it_admin profile).
 #
@@ -30,6 +30,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server.py /app/server.py
 
-EXPOSE 8003
+EXPOSE 8004
 
-CMD ["python", "server.py", "--host", "0.0.0.0", "--port", "8003"]
+CMD ["python", "server.py", "--host", "0.0.0.0", "--port", "8004"]

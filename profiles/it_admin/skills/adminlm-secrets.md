@@ -169,6 +169,6 @@ egress of the value increases the audit footprint.
   `error` field; never assume the response shape on a Python
   traceback path.
 - **The MCP is loopback-only.** `infisical-mcp` binds to
-  `127.0.0.1:8003` on the AdminLM host. It is NOT reachable from a
+  `127.0.0.1:8004` on the AdminLM host. It is NOT reachable from a
   remote network. Don't try to call it from a profile running on a
   different machine.

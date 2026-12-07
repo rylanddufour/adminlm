@@ -488,8 +488,8 @@ def _health(_request) -> Any:
 def main() -> None:
     parser = argparse.ArgumentParser(description="AdminLM infisical-mcp (READ-ONLY)")
     parser.add_argument("--host", default="0.0.0.0", help="bind host (default 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=8003,
-                        help="bind port (default 8003; docker-compose.yml matches)")
+    parser.add_argument("--port", type=int, default=8004,
+                        help="bind port (default 8004; docker-compose.yml matches)")
     args = parser.parse_args()
 
     # Streamable HTTP transport — same as inventory-mcp / kb-mcp. The MCP

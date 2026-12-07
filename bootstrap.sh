@@ -2789,7 +2789,7 @@ install_infisical_mcp() {
     #    changes this is a fast cache-hit no-op.
     log_info "Deploying infisical-mcp (BACKLOG #94 Phase 5 - read-only agent consumer)..."
     if sg docker -c "docker compose -f '$compose_file' up -d --build" 2>&1 | tail -10; then
-        log_success "infisical-mcp deployed (port 8003, loopback-only)"
+        log_success "infisical-mcp deployed (port 8004, loopback-only)"
     else
         log_warn "infisical-mcp deployment failed; continuing"
         return 0
@@ -2801,7 +2801,7 @@ install_infisical_mcp() {
     local i
     for i in $(seq 1 6); do
         health_code=$(curl -sS -o /dev/null --max-time 3 -w '%{http_code}' \
-            http://127.0.0.1:8003/health 2>/dev/null || echo "000")
+            http://127.0.0.1:8004/health 2>/dev/null || echo "000")
         if [ "$health_code" = "200" ]; then
             log_success "infisical-mcp /health: HTTP 200 (after ~$((i * 5))s)"
             break
@@ -3268,7 +3268,7 @@ list_listening_ports() {
         port="${port%]}"
         # Filter to known AdminLM ports
         case "$port" in
-            514|1514|3000|3100|8000|8001|8002|8003|9090|9119|12345) ;;
+            514|1514|3000|3100|8000|8001|8002|8003|8004|9090|9119|12345) ;;
             *) continue ;;
         esac
         # Determine scope (public vs localhost-only)
@@ -3331,7 +3331,7 @@ print_access_summary() {
     echo "     Inventory MCP: http://localhost:8001/mcp"
     echo "     KB MCP:        http://localhost:8002/mcp"
     echo "     Grafana MCP:   http://localhost:8000/mcp"
-    echo "     Infisical MCP: http://localhost:8003/mcp  (read-only agent consumer)"
+    echo "     Infisical MCP: http://localhost:8004/mcp  (read-only agent consumer)"
     echo ""
     echo "  📝 Verify the LLM is working:"
     echo "     hermes chat -q \"hello!\""
@@ -3491,9 +3491,9 @@ verify_installation() {
         # transport is up (see infisical-mcp/server.py _health route). It
         # intentionally does NOT verify Infisical reachability - that's
         # deferred to the first real MCP call so a transient Infisical
-        # outage doesn't crash-loop this container. Bound to 127.0.0.1:8003
+        # outage doesn't crash-loop this container. Bound to 127.0.0.1:8004
         # (loopback only, matches the docker-compose.yml port mapping).
-        verify_service_health "Infisical MCP"   "http://localhost:8003/health"              "200"    || errors=$((errors+1))
+        verify_service_health "Infisical MCP"   "http://localhost:8004/health"              "200"    || errors=$((errors+1))
         verify_service_health "Hermes Dashboard" "http://localhost:$HERMES_PORT/"          "302"    || errors=$((errors+1))
         # BACKLOG #66 — streamlit + the customer-facing services that PR #41
         # folded into the default install. Also probe the Hermes API server

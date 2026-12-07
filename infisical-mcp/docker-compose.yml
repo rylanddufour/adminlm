@@ -6,7 +6,7 @@
 # docker-compose.yml — same monitoring + infisical external networks,
 # same Loki log bind-mount convention so alloy picks up audit events.
 #
-# Bind: 127.0.0.1:8003 — loopback only. The customer's network cannot
+# Bind: 127.0.0.1:8004 — loopback only. The customer's network cannot
 # reach this port. The it_admin profile (host-local Hermes) is the
 # only caller. Matches BACKLOG #58 DROPPED decision (no reverse-proxy
 # exposure) — the agent calls infisical-mcp from the AdminLM host via
@@ -33,9 +33,10 @@ services:
     image: adminlm_infisical-mcp
     container_name: infisical-mcp
     # Loopback-only per BACKLOG #58. Inventory-mcp and kb-mcp use the
-    # same pattern on 8001/8002; we get 8003.
+    # same pattern on 8001/8002; we get 8004 (nmap-discovery holds 8003
+    # via network_mode: host).
     ports:
-      - "127.0.0.1:8003:8003"
+      - "127.0.0.1:8004:8004"
     networks:
       - monitoring
       - infisical
@@ -112,7 +113,7 @@ services:
       # Infisical reachability — that's deferred to the first real MCP
       # call so a transient Infisical outage doesn't crash-loop this
       # container (it should still be "up" from the orchestrator's POV).
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8003/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8004/health"]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -84,13 +84,13 @@ if insert_idx is None:
         f.write(
             '\nmcp_servers:\n'
             '  infisical-mcp:\n'
-            '    url: http://localhost:8003/mcp\n'
+            '    url: http://localhost:8004/mcp\n'
             '    transport: streamable-http\n'
         )
 else:
     new_entry = [
         '  infisical-mcp:\n',
-        '    url: http://localhost:8003/mcp\n',
+        '    url: http://localhost:8004/mcp\n',
         '    transport: streamable-http\n',
     ]
     out = lines[:insert_idx] + new_entry + lines[insert_idx:]
@@ -105,7 +105,7 @@ PYEOF
 
 mcp_servers:
   infisical-mcp:
-    url: http://localhost:8003/mcp
+    url: http://localhost:8004/mcp
     transport: streamable-http
 EOF
         chmod 600 "$config_path"
