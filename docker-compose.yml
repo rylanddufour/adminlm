@@ -258,71 +258,20 @@ services:
     depends_on:
       adminlm-ansible:
         condition: service_started
-
-  # Customer-facing Streamlit UI (BACKLOG #64 Cards 3-6). Port 8501 is
-  # the ONLY host-side port this stack publishes.
-  streamlit-ui:
-    build:
-      context: ./streamlit-ui-stack
-      dockerfile: Dockerfile
-    image: adminlm_streamlit-ui
-    container_name: streamlit-ui
-    ports:
-      - "0.0.0.0:80:8501"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      - monitoring
-    volumes:
-      - ./streamlit-ui-stack/data:/data/streamlit-ui:rw
-      - /home/ansible/.hermes/logs/adminlm-streamlit:/home/ansible/.hermes/logs/adminlm-streamlit:rw
-      - ./streamlit-ui-stack/streamlit-app:/app/streamlit-app:ro
-      # loki_logger.py is Card 2's shared log-shipper module. The
-      # ./streamlit-ui-stack/streamlit-app directory contains a SYMLINK
-      # at loki_logger.py pointing to ../../adminlm-ansible-stack/loki_logger.py.
-      # On the host that resolves correctly. Inside the container, Python's
-      # import machinery can't resolve the symlink's relative target (it
-      # crosses a bind-mount boundary), so we mount the file at the
-      # resolved path AND set PYTHONPATH below to point at the mounted
-      # target dir. We mount JUST this one file (not the whole
-      # adminlm-ansible-stack dir) to keep Card 2's other internals out
-      # of the streamlit-ui container. Source-of-truth:
-      # ~/adminlm/adminlm-ansible-stack/loki_logger.py exists on .220.
-      - ./adminlm-ansible-stack/loki_logger.py:/app/adminlm-ansible-stack/loki_logger.py:ro
-      - ./adminlm-ansible-stack/playbooks:/ansible/playbooks:ro
-      - ./adminlm-ansible-stack/inventory:/ansible/inventory:ro
-    environment:
-      - STREAMLIT_ADMIN_USERNAME=${STREAMLIT_ADMIN_USERNAME:-admin}
-      - STREAMLIT_ADMIN_PASSWORD_HASH=${STREAMLIT_ADMIN_PASSWORD_HASH:-}
-      - STREAMLIT_ADMIN_PASSWORD=${STREAMLIT_ADMIN_PASSWORD:-admin}
-      - HERMES_URL=${HERMES_URL:-http://host.docker.internal:9119}
-      - KB_MCP_URL=${KB_MCP_URL:-http://kb-mcp:8002}
-      - INVENTORY_MCP_URL=${INVENTORY_MCP_URL:-http://inventory-mcp:8001}
-      - LOKI_URL=${LOKI_URL:-http://loki:3100}
-      - ANSIBLE_RUNNER_URL=${ANSIBLE_RUNNER_URL:-http://adminlm-ansible-runner:8000}
-      - GRAFANA_URL=${GRAFANA_URL:-http://grafana:3000}
-      - RUNNER_HMAC_SECRET=${RUNNER_HMAC_SECRET:-dev-secret-rotate-me}
-      - ADMINLM_CUSTOMER_NAME=${ADMINLM_CUSTOMER_NAME:-dufour-int}
-      # Hermes gateway binds 0.0.0.0:8642 (BACKLOG #66 fix). The
-      # API_SERVER_KEY lives in /home/ansible/.hermes/.env on the host;
-      # bootstrap.sh reads it and exports it before `docker compose up -d`.
-      - HERMES_API_BASE_URL=${HERMES_API_BASE_URL:-http://host.docker.internal:8642/v1}
-      - HERMES_API_KEY=${HERMES_API_KEY:?HERMES_API_KEY is required for Agent Chat — bootstrap.sh must source it from /home/ansible/.hermes/.env's API_SERVER_KEY}
-      - HERMES_MODEL=${HERMES_MODEL:-minimax/minimax-m3}
-      - HERMES_PROFILE=${HERMES_PROFILE:-it_admin}
-      - LOKI_LOG_DIR=/home/ansible/.hermes/logs/adminlm-streamlit
-      # PYTHONPATH for the bind-mounted loki_logger.py (see volumes
-      # block above). Without this, `from loki_logger import log_event`
-      # raises ModuleNotFoundError on the Home page (BACKLOG #73 fix).
-      - PYTHONPATH=/app/adminlm-ansible-stack
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8501/_stcore/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
-    restart: unless-stopped
-
+# streamlit-ui is no longer declared in this compose — see
+# streamlit-ui-stack/docker-compose.yml (the canonical home) and
+# deploy_streamlit_ui_stack() in bootstrap.sh (the deploy path).
+# Keeping it here caused two problems:
+#   1. auto_deploy_stack() would try to create streamlit-ui BEFORE
+#      deploy_infisical_stack() wrote INFISICAL_OPERATOR_TOKEN — the
+#      Secrets page silently 401s on every read until the
+#      force-recreate workarounds (commit 1c8adb8) ran.
+#   2. The container_name: streamlit-ui conflict between the two
+#      compose files meant manual `docker compose up -d` from
+#      streamlit-ui-stack/ produced a container with empty
+#      HERMES_API_KEY (silent :- substitution) that no future
+#      bootstrap re-run could repair without manual surgery.
+# Standalone compose, deployed last, is the single source of truth.
 networks:
   monitoring:
     name: monitoring        # fixed name so docker-compose.mcp.yml can join as external

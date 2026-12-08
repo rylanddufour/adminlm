@@ -906,6 +906,127 @@ PYEOF
     log_info "HERMES_API_KEY persisted: written=$written skipped=$skipped"
 }
 
+# write_infisical_tokens_to_compose_env [operator_env_path]
+# Persist INFISICAL_OPERATOR_TOKEN, INFISICAL_PROJECT_ID, and
+# INFISICAL_ADMIN_TOKEN from $HERMES_HOME/secrets/infisical-operator.env
+# to ~/adminlm/streamlit-ui-stack/.env so the streamlit-ui container
+# picks them up via docker compose auto-load (no shell-level source
+# needed).
+#
+# Why this exists (BACKLOG #94 Phase 3+4 wiring):
+#   deploy_infisical_stack() writes the freshly-minted operator machine-
+#   identity token + project id + admin JWT to
+#   ~/.hermes/secrets/infisical-operator.env (chmod 600). The streamlit-ui
+#   Secrets page (Phase 3) and the identity-management UI (Phase 4) both
+#   need those tokens at container-startup. Before this helper, the
+#   only way to get them into the container was for the bootstrap shell
+#   to `source` the operator env before invoking `docker compose up -d`
+#   — any other shell (manual docker compose, upgrade helper, force-
+#   recreate) silently produced a container with empty
+#   INFISICAL_OPERATOR_TOKEN and a Secrets page that 401'd on every
+#   read. The 1c8adb8 bridge inside deploy_infisical_stack() patched
+#   this for the top-level compose (but targeted the wrong file and
+#   silently no-op'd), and did not address container_name collision
+#   with the standalone compose. Phase 1+2 (commit e6f4a2c) folds both
+#   fixes: streamlit-ui is standalone, deployed last, and this helper
+#   guarantees the .env auto-load works from any shell.
+#
+# Idempotency (same pattern as write_hermes_api_key_to_compose_env):
+#   - File missing: create with header; append the three keys.
+#   - File present, any of the three keys missing: append at end.
+#   - File present, keys present (rotation): replace in place; preserve
+#     other entries (HERMES_API_KEY, RUNNER_HMAC_SECRET, etc.) untouched.
+#   - chmod 600 — operator/admin tokens grant privileged access.
+#
+# Args:
+#   $1 — operator env path (default: $HERMES_HOME/secrets/infisical-operator.env)
+write_infisical_tokens_to_compose_env() {
+    local operator_env="${1:-$HERMES_HOME/secrets/infisical-operator.env}"
+    local env_file="$INFRA_DIR/streamlit-ui-stack/.env"
+
+    # Partial-bootstrap safety: if deploy_infisical_stack() hasn't run
+    # yet (or its operator env was manually deleted), warn and continue
+    # rather than abort. The compose file's :? fail-loud substitution
+    # will catch the missing token at streamlit-ui startup, which is
+    # the right escalation point — this function silently no-op'ing
+    # keeps the rest of the bootstrap moving forward.
+    if [ ! -f "$operator_env" ]; then
+        log_warn "Infisical operator env not found at $operator_env; skipping token write"
+        log_warn "  Compose :? substitution will fail-loud at streamlit-ui startup"
+        return 0
+    fi
+
+    local env_dir
+    env_dir="$(dirname "$env_file")"
+    if [ ! -d "$env_dir" ]; then
+        log_warn "  ! $env_dir does not exist; skipping Infisical token write"
+        return 0
+    fi
+
+    # Pull the three values from the operator env. Use grep|cut instead
+    # of `source` so we don't accidentally inherit the full env (postgres/
+    # redis creds also live in there and we don't want them in the
+    # compose file).
+    local op_token="" proj_id="" admin_token=""
+    op_token="$(grep -E '^INFISICAL_OPERATOR_TOKEN=' "$operator_env" | head -1 | cut -d= -f2-)"
+    proj_id="$(grep -E '^INFISICAL_PROJECT_ID=' "$operator_env" | head -1 | cut -d= -f2-)"
+    admin_token="$(grep -E '^INFISICAL_ADMIN_TOKEN=' "$operator_env" | head -1 | cut -d= -f2-)"
+
+    if [ -z "$op_token" ] || [ -z "$proj_id" ]; then
+        log_warn "INFISICAL_OPERATOR_TOKEN or INFISICAL_PROJECT_ID missing in $operator_env"
+        log_warn "  Skipping token write — Secrets page will be broken until operator env is regenerated"
+        return 0
+    fi
+
+    # Create with header if missing — preserves any pre-existing entries
+    # (HERMES_API_KEY from write_hermes_api_key_to_compose_env,
+    # RUNNER_HMAC_SECRET, etc.) so we never clobber another function's
+    # writes. Header marks the file as auto-generated.
+    if [ ! -f "$env_file" ]; then
+        printf '# AdminLM streamlit-ui-stack compose .env (managed by bootstrap.sh)\n# HERMES_API_KEY below is auto-generated from API_SERVER_KEY in\n# /home/ansible/.hermes/.env. INFISICAL_* below is auto-generated\n# from ~/.hermes/secrets/infisical-operator.env. Do not edit by hand.\n\n' > "$env_file"
+    fi
+
+    # Python heredoc for safe substitution (same pattern as
+    # write_hermes_api_key_to_compose_env — avoids sed/escape edge cases
+    # in token values that may contain /, +, =, etc.).
+    python3 - "$env_file" "$op_token" "$proj_id" "$admin_token" << 'PYEOF'
+import sys
+path, op_token, proj_id, admin_token = sys.argv[1:5]
+KEYS = ('INFISICAL_OPERATOR_TOKEN', 'INFISICAL_PROJECT_ID', 'INFISICAL_ADMIN_TOKEN')
+VALS = {
+    'INFISICAL_OPERATOR_TOKEN': op_token,
+    'INFISICAL_PROJECT_ID': proj_id,
+    'INFISICAL_ADMIN_TOKEN': admin_token,
+}
+
+try:
+    with open(path) as f:
+        lines = f.readlines()
+except FileNotFoundError:
+    lines = []
+
+# Strip existing entries for the three keys AND our previous comment
+# header (recognized by the function name in the line). Anything else
+# (HERMES_API_KEY, RUNNER_HMAC_SECRET, ...) is preserved untouched.
+out = [l for l in lines if not (
+    any(l.startswith(k + '=') for k in KEYS)
+    or 'write_infisical_tokens_to_compose_env' in l
+)]
+
+# Append at end with a single comment header. Order: header then three
+# keys. Idempotent: on re-run, the header is dropped first so we never
+# duplicate it.
+out.append('# Infisical tokens (Phase 3+4) — written by write_infisical_tokens_to_compose_env()\n')
+for k in KEYS:
+    out.append(f'{k}={VALS[k]}\n')
+
+with open(path, 'w') as f:
+    f.writelines(out)
+PYEOF
+    chmod 600 "$env_file"
+    log_success "  ✓ INFISICAL_* tokens written to $env_file (operator+project+admin)"
+}
+
 # ============================================
 # Configure skill safety gates
 # ============================================
@@ -2647,24 +2768,21 @@ EOF
     log_info "  UI URL:       http://127.0.0.1:8090 (operator-only, loopback binding in docker-compose.yml)"
 
     # ------------------------------------------------------------------
-    # 8) Force-recreate streamlit-ui so it picks up INFISICAL_OPERATOR_TOKEN
-    #    from the freshly-written operator env. The compose `environment:`
-    #    block uses ${INFISICAL_OPERATOR_TOKEN:-} interpolation, which
-    #    only resolves at `up` time from the shell env. If streamlit-ui
-    #    was already running (e.g. from a prior bootstrap that aborted
-    #    before deploy_infisical_stack), `up -d` is a no-op on an
-    #    unchanged container and it keeps its old (empty) env. With
-    #    --force-recreate the container is recreated with the new env.
-    #    Idempotent on re-runs: --force-recreate is harmless when the
-    #    container is already correctly env'd.
+    # 8) Persist INFISICAL_* tokens to ~/adminlm/streamlit-ui-stack/.env
+    #    so docker compose auto-loads them at streamlit-ui's standalone
+    #    `up` time (Phase 1+2 refactor). Replaces the old
+    #    `source operator_env; docker compose --force-recreate streamlit-ui`
+    #    bridge which targeted the top-level compose (wrong file — the
+    #    container_name collision made it silently no-op). Now: write to
+    #    .env, deploy_streamlit_ui_stack() picks up via auto-load and
+    #    runs `up -d --force-recreate --no-deps streamlit-ui` as the
+    #    LAST step in main(). Idempotent, chmod 600.
     # ------------------------------------------------------------------
-    if [ -f "$operator_env" ] && [ -n "${INFRA_DIR:-}" ] && [ -f "$INFRA_DIR/docker-compose.yml" ]; then
-        set -a; source "$operator_env"; set +a
-        if sg docker -c "docker compose -f '$INFRA_DIR/docker-compose.yml' up -d --force-recreate --no-deps streamlit-ui" 2>&1 | tail -10; then
-            log_success "streamlit-ui recreated with INFISICAL_OPERATOR_TOKEN"
-        else
-            log_warn "streamlit-ui recreate failed; Secrets page may show 'not initialized' until you run: cd ~/adminlm && set -a && source ~/.hermes/secrets/infisical-operator.env && set +a && docker compose up -d --force-recreate --no-deps streamlit-ui"
-        fi
+    if [ -n "${INFRA_DIR:-}" ] && [ -d "$INFRA_DIR/streamlit-ui-stack" ]; then
+        write_infisical_tokens_to_compose_env "$operator_env"
+    else
+        log_warn "INFRA_DIR or streamlit-ui-stack/ missing; skipping Infisical token write to compose .env"
+        log_warn "  streamlit-ui will fail-loud on INFISICAL_OPERATOR_TOKEN until deploy_streamlit_ui_stack runs"
     fi
 }
 
@@ -3173,42 +3291,47 @@ deploy_observability_stack() {
 deploy_streamlit_ui_stack() {
     # INFRA_DIR is set once in main() upfront.
     local infra_dir="${INFRA_DIR:?INFRA_DIR not set — main() must clone repo first}"
-    local main_compose="$infra_dir/docker-compose.yml"
+    # streamlit-ui is the ONLY service that lives in its own compose
+    # file (deployed last in main() so every integration token is
+    # already written). Why: when it was declared in the top-level
+    # compose (PR #41, commit 676857c, 2026-08-20), auto_deploy_stack()
+    # tried to create it BEFORE deploy_infisical_stack() wrote
+    # INFISICAL_OPERATOR_TOKEN — the Secrets page silently 401'd on
+    # every read until a later force-recreate bridge ran. Standalone
+    # compose, deployed last, removes both the timing trap and the
+    # container_name collision with manual `docker compose up -d` from
+    # streamlit-ui-stack/. See commit history (1c8adb8 → e6f4a2c).
+    local stack_compose="$infra_dir/streamlit-ui-stack/docker-compose.yml"
 
-    if [ ! -f "$main_compose" ]; then
-        log_warn "Main compose missing; skipping streamlit-ui deploy"
+    if [ ! -f "$stack_compose" ]; then
+        log_warn "streamlit-ui-stack/docker-compose.yml missing at $stack_compose; skipping"
         return 0
     fi
 
     log_info "Deploying streamlit-ui (Cards 3-6 — customer Streamlit UI)..."
 
-    # ---- BACKLOG #94 Phase 3 — Secrets page wiring ----
-    # The streamlit-ui container receives the operator token via
-    # ${INFISICAL_OPERATOR_TOKEN:-} substitution. Compose's expandenv
-    # runs at `up -d` time, so we MUST have INFISICAL_OPERATOR_TOKEN
-    # (and INFISICAL_PROJECT_ID, INFISICAL_URL) in this shell's env
-    # BEFORE invoking docker compose. Source the operator env file
-    # generated by deploy_infisical_stack() so the page can call
-    # /api/v3/secrets/raw. Same pattern as HERMES_API_KEY
-    # (provision_api_server_key() at the top of main()).
-    local operator_env="$HERMES_HOME/secrets/infisical-operator.env"
-    if [ -f "$operator_env" ]; then
-        # shellcheck disable=SC1090
-        set -a; source "$operator_env"; set +a
-        log_info "Sourced Infisical operator env ($operator_env) for streamlit-ui container"
-    else
-        log_warn "Infisical operator env not found at $operator_env; Secrets page will show 'not initialized'"
-        log_warn "  Run: bootstrap.sh deploy_infisical_stack to provision"
-    fi
+    # ---- Integration tokens are loaded automatically ----
+    # HERMES_API_KEY (Card 5 — Agent Chat) and INFISICAL_OPERATOR_TOKEN /
+    # INFISICAL_PROJECT_ID / INFISICAL_ADMIN_TOKEN (BACKLOG #94 Phase 3+4)
+    # are all written to ~/adminlm/streamlit-ui-stack/.env by earlier
+    # bootstrap phases (provision_api_server_key() and
+    # deploy_infisical_stack() respectively). Docker compose auto-loads
+    # .env from the project directory, so this function doesn't need
+    # to source anything — any shell (bootstrap, manual, upgrade
+    # helper) gets the same result. The :? fail-loud substitution in
+    # the compose file catches a regression where the .env write was
+    # skipped: empty HERMES_API_KEY silently produces an Agent Chat
+    # that 401s on every request, so refuse to start the container
+    # instead. See commit f1f462c (Hermes) and write_infisical_tokens_to_compose_env
+    # (Infisical, called at the end of deploy_infisical_stack).
 
-    # streamlit-ui depends on adminlm-ansible-runner being up (HMAC-signed
-    # POSTs to it from the Run Playbook page). Docker Compose's
-    # depends_on handles that for the full `up -d`, but here we scope
-    # to just streamlit-ui. The container will start as soon as the
-    # runner's healthcheck reports healthy, regardless of declaration
-    # order. If adminlm-ansible-runner isn't up yet, this is a no-op
-    # and a second `up -d streamlit-ui` brings it up.
-    if sg docker -c "docker compose -f '$main_compose' up -d streamlit-ui" 2>&1 | tail -15; then
+    # --force-recreate --no-deps streamlit-ui: even when compose sees
+    # no diff in the service spec, force a recreate so any token
+    # rotation in ~/adminlm/streamlit-ui-stack/.env is guaranteed to
+    # land in the running container. The previous version relied on a
+    # fragile in-deploy_infisical_stack() bridge (commit 1c8adb8) that
+    # targeted the wrong compose file and silently no-op'd.
+    if sg docker -c "docker compose -f '$stack_compose' up -d --force-recreate --no-deps streamlit-ui" 2>&1 | tail -15; then
         log_success "streamlit-ui deployed (Cards 3-6 — customer UI on port 80)"
     else
         log_warn "streamlit-ui deployment failed; continuing"

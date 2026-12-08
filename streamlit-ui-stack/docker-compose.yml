@@ -115,18 +115,20 @@ services:
       # `infisical` Docker network (declared under `networks:` below).
       # bootstrap.sh deploy_infisical_stack() generates the operator
       # machine-identity token and writes it to
-      # ~/.hermes/secrets/infisical-operator.env (chmod 600). The
-      # INFISICAL_OPERATOR_TOKEN / INFISICAL_PROJECT_ID env vars below
-      # resolve from that file at `docker compose up -d` time — bootstrap
-      # `source`s the file (matches HERMES_API_KEY pattern) so this page
-      # can call /api/v3/secrets/raw without ever seeing the operator
-      # plaintext in docker inspect output (compose expandenv resolves
-      # BEFORE the container starts; the resolved value is still visible
-      # via `docker inspect`, so production should rotate via the
-      # operator env file rather than echoing it on the CLI).
+      # ~/.hermes/secrets/infisical-operator.env (chmod 600). Then
+      # write_infisical_tokens_to_compose_env() copies the three vars
+      # below into ~/adminlm/streamlit-ui-stack/.env so docker compose
+      # auto-loads them at `up` time from ANY shell (no bootstrap
+      # shell export needed — same pattern as HERMES_API_KEY). The :?
+      # fail-loud substitution catches a regression where the .env
+      # write was skipped or the var was deleted: empty
+      # INFISICAL_OPERATOR_TOKEN silently produces a Secrets page
+      # that 401s on every read. To rotate: re-run bootstrap.sh
+      # (deploy_infisical_stack rewrites both files from the freshly
+      # minted operator identity).
       - INFISICAL_URL=${INFISICAL_URL:-http://infisical:8090}
-      - INFISICAL_OPERATOR_TOKEN=${INFISICAL_OPERATOR_TOKEN:-}
-      - INFISICAL_PROJECT_ID=${INFISICAL_PROJECT_ID:-}
+      - INFISICAL_OPERATOR_TOKEN=${INFISICAL_OPERATOR_TOKEN:?INFISICAL_OPERATOR_TOKEN is required for the Secrets page — bootstrap.sh write_infisical_tokens_to_compose_env() must write it to ~/adminlm/streamlit-ui-stack/.env from ~/.hermes/secrets/infisical-operator.env}
+      - INFISICAL_PROJECT_ID=${INFISICAL_PROJECT_ID:?INFISICAL_PROJECT_ID is required for the Secrets page — bootstrap.sh write_infisical_tokens_to_compose_env() must write it to ~/adminlm/streamlit-ui-stack/.env from ~/.hermes/secrets/infisical-operator.env}
       # INFISICAL_ADMIN_TOKEN — bootstrap-time root admin JWT (the org
       # admin user created during first-boot, NOT a machine-identity).
       # Used ONLY by Phase 4 (operator scope-policy UI) for machine-identity
@@ -137,7 +139,7 @@ services:
       # (button clicks) — never used for reads. Same env-file source pattern
       # as the operator token above. See file header comment in
       # 2_Secrets.py for the v1.0 path-scoping limitation.
-      - INFISICAL_ADMIN_TOKEN=${INFISICAL_ADMIN_TOKEN:-}
+      - INFISICAL_ADMIN_TOKEN=${INFISICAL_ADMIN_TOKEN:?INFISICAL_ADMIN_TOKEN is required for the Phase 4 identity-management UI — bootstrap.sh write_infisical_tokens_to_compose_env() must write it to ~/adminlm/streamlit-ui-stack/.env from ~/.hermes/secrets/infisical-operator.env}
       # Card 4 (Run Playbook): HMAC shared secret for signing POSTs to
       # adminlm-ansible-runner. MUST match the runner's
       # RUNNER_HMAC_SECRET (default "dev-secret-rotate-me"). The runner
