@@ -837,14 +837,18 @@ YAML
 #   scope.
 #
 # Where we write:
-#   $INFRA_DIR/.env                       — top-level compose (adminlm project)
-#                                          reads it via auto-loaded .env
 #   $INFRA_DIR/streamlit-ui-stack/.env    — standalone compose (streamlit-ui-stack
 #                                          project) reads it via auto-loaded .env
-#   Both are needed because docker compose loads .env from the project
-#   directory (default = directory of the compose file passed with -f),
-#   NOT from the parent repo. Without the dual write, force-recreating
-#   via the standalone compose would still silently empty the key.
+#   $INFRA_DIR/.env                       — defensive dual-write (top-level
+#                                          compose no longer has streamlit-ui
+#                                          after Phase 1+2 refactor, so this
+#                                          file is a hand-readable inventory of
+#                                          the active key, not a source for any
+#                                          compose). Keeps the .env.example
+#                                          contract honest and survives future
+#                                          promotions back to top-level.
+#   The dual-write is harmless over-broad; the standalone write is the
+#   one that actually matters for compose auto-load.
 #
 # Idempotency:
 #   - File missing: create with a header + the HERMES_API_KEY line.
