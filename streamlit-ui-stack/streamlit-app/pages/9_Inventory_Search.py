@@ -248,6 +248,24 @@ if drill:
         f"**Last seen:** `{drill.get('last_seen', '—')}`"
     )
 
+    # Credential reference — points at the Infisical key the agent
+    # uses to authenticate to this device (BACKLOG #94 Phase 5 +
+    # Phase 7 wiring). Surfaced in the drill-down so operators can see
+    # whether the agent has a pointer; edit affordance is via the
+    # agent's `update_device` call (Streamlit Inventory Search is
+    # intentionally read-only per BACKLOG #64 v1.0).
+    if drill.get("credential_ref"):
+        st.caption(
+            f"🔑 Credential ref: `{drill.get('credential_ref')}` "
+            f"(Infisical key used by `it_admin` agent to authenticate)"
+        )
+    else:
+        st.caption(
+            "🔑 Credential ref: _none_ — the agent cannot authenticate "
+            "to this device. Edit the device record via the agent "
+            "(`update_device` with `credential_ref=<KEY>`) to set it."
+        )
+
     # Full attributes (JSON formatted).
     with st.expander("All attributes (JSON)", expanded=False):
         st.code(json.dumps(drill, indent=2, default=str), language="json")

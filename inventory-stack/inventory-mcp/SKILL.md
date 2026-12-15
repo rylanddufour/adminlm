@@ -32,6 +32,26 @@ These are the columns on the `devices` table. Use them as keys when calling `cre
 
 `device_id`, `hostname`, `ip_address`, `mac_address`, `device_type`, `vendor`, `model`, `management_endpoint`, `credential_ref`, `site`, `role`, `tags`, `description`, `source`, `last_seen`
 
+### `credential_ref` — the Infisical pointer
+
+`credential_ref` is the operator-set Infisical secret key that
+authenticates to this device. Stored as the bare key name only (e.g.
+`LINUX_PROD_SSH_KEY`); the MCP resolves it under `/adminlm/it-systems/`
+by default. When the `it_admin` agent needs to authenticate to a
+device, the credential-driven flow in
+`profiles/it_admin/skills/adminlm-secrets.md` reads this column first
+to know which key to fetch — no guessing, no convention matching.
+
+Set `credential_ref` when adding a device if you intend the agent to
+SSH / WinRM / vSphere-API / vendor-portal into it. Devices without
+credentials (e.g. pure ICMP probes) can leave it blank. If a user
+later needs the agent to authenticate against an existing device with
+no `credential_ref`, the agent surfaces that to the operator rather
+than guessing.
+
+This column has been in the schema since `init_db.sql` shipped (June
+2026); no migration is needed.
+
 ## Examples
 
 **Find a device by IP:**
