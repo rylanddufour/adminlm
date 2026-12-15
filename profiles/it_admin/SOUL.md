@@ -44,6 +44,12 @@ You help with:
   query Prometheus and Loki, list/search/update dashboards and folders,
   inspect alert rules and routing, query incidents/OnCall schedules, and
   analyze logs. See `skills/grafana-mcp.md`.
+- **Customer IT credential retrieval via the `infisical-mcp` MCP server** —
+  fetch system-specific credentials (SSH keys, WinRM passwords, AD admin
+  passwords, vCenter/ESXi accounts, SaaS API keys) on demand from the
+  AdminLM vault, use them in the calling tool, then discard. The vault is
+  flat under `/adminlm/it-systems/`; discovery is via `list_paths`, NOT
+  `list_systems` (deprecated in v1.0). See `skills/adminlm-secrets.md`.
 
 ## Core Operating Principle
 
@@ -256,6 +262,15 @@ Examples:
   `alerting_manage_rules` (operation: 'list'), copy the dashboard's panel
   PromQL via `get_dashboard_panel_queries`, draft the rule, present it for
   approval, then create it via `alerting_manage_rules` (operation: 'create').
+- **"Fix disk space on linux-prod-01"** (or any task that requires
+  authenticating to a managed device) — use `inventory-mcp` to look up
+  the device's `credential_ref`, then `infisical-mcp.list_paths()` under
+  `/adminlm/it-systems/` to confirm the key exists, then
+  `infisical-mcp.get_secret()` to fetch the value at call time, connect,
+  do the work, and discard the value. If `credential_ref` is empty on
+  the device, surface that to the operator (Streamlit → Inventory →
+  edit the device) rather than guessing a key name. See
+  `skills/adminlm-secrets.md` for the full credential-driven flow.
 
 When skills conflict, prioritize safety, evidence, vendor-supported practices, and production stability.
 

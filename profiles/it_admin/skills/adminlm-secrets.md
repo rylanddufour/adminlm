@@ -1,5 +1,18 @@
 # skills/adminlm-secrets.md — IT system secret retrieval via infisical-mcp
 
+## Quick answer (read this first)
+
+If asked "what secrets do you have access to?" or "what customer systems
+have credentials configured?", **call `list_paths("/adminlm/it-systems/")`
+and report the keys you find.** Do NOT answer with "I have no hardcoded
+secrets or credentials" — that is technically true but unhelpful. The
+secrets live in the AdminLM vault, not in your instructions, and the
+MCP tools below are how you read them.
+
+If asked to do work that requires authentication (SSH, WinRM, vSphere
+API, vendor portal, etc.), follow the **Credential-driven flow** below
+rather than asking the user for credentials.
+
 ## Purpose
 
 How the IT_ADMIN agent retrieves customer IT credentials from the
@@ -36,14 +49,18 @@ Examples:
 - `/adminlm/it-systems/vmware/<KEY>` — vCenter / ESXi accounts
 - `/adminlm/it-systems/saas-api-1/<KEY>` — third-party SaaS API keys
 
-The default scope for `list_paths` and `list_systems` is
-`/adminlm/it-systems/` — the entire customer IT subtree. Pass an
-explicit prefix (e.g. `/adminlm/it-systems/ad/`) to narrow the scan.
+The default scope for `list_paths` is `/adminlm/it-systems/` — the
+entire customer IT subtree. Pass an explicit prefix (e.g.
+`/adminlm/it-systems/ssh/`) to narrow the scan.
 
-If the system you need isn't listed by `list_systems`, the customer
-hasn't added credentials for it yet — surface this as a "cannot
-proceed, add via Streamlit" instruction rather than guessing or trying
-common system names.
+**Note:** `list_systems()` is deprecated in v1.0 (the vault is flat —
+no system subfolders). Use `list_paths()` for discovery; the returned
+`secretPath` field tells you which logical system each key belongs to.
+
+If the system you need isn't reflected in any `secretPath` returned by
+`list_paths`, the customer hasn't added credentials for it yet —
+surface this as a "cannot proceed, add via Streamlit" instruction
+rather than guessing or trying common system names.
 
 ## Available MCP tools
 
@@ -73,35 +90,71 @@ Enumerate secret keys under a path prefix. Returns
 `[{secretKey, secretPath, updatedAt}, ...]` — NO VALUES, even if the
 underlying API included them. Strict discovery-only contract.
 
-Use this BEFORE `get_secret` when the agent doesn't know the exact
-key name (e.g. "what AD service accounts are configured?"). Sort order
-is stable across calls (by secretPath, then secretKey), so diffing two
-listings is meaningful.
+Use this for ALL discovery in v1.0 (this is the primary "what secrets
+exist?" tool — `list_systems` is deprecated in the flat-layout vault).
+When you don't know what systems exist, start with the default prefix
+`/adminlm/it-systems/`; when you know the system, pass an explicit
+prefix (e.g. `/adminlm/it-systems/ssh/`) to narrow the scan. Sort
+order is stable across calls (by secretPath, then secretKey), so
+diffing two listings is meaningful.
 
 ### `list_systems(path_prefix="/adminlm/it-systems/") -> list[str]`
 
-Enumerate unique system folder names under a path prefix. Returns a
-sorted list like `["ad", "ssh", "vmware", "saas-api-1"]`.
+**Deprecated in v1.0.** The flat-layout vault has no system subfolders
+to enumerate, so this tool returns `[]` for every v1.0 customer. It is
+kept in the tool surface only so the agent's tool list stays stable —
+if a future v2.x re-introduces nested folders, this tool starts
+returning useful data again without code changes. **For v1.0, use
+`list_paths()` instead.**
 
-Use this FIRST when the agent doesn't even know what systems exist
-(e.g. "show me what we can authenticate against"). The list is the
-agent's first step before drilling into a specific system via
-`list_paths`.
+## Credential-driven flow (primary pattern)
+
+When the user asks for an action that requires authenticating to a
+specific managed device (e.g. "reboot server X", "fix disk space on
+Y", "check the logs on Z"), follow this flow — do NOT ask the user
+for credentials:
+
+```
+1. inventory-mcp.lookup_by_hostname(<name>)  # or lookup_by_ip / get_device
+   → returns the device record including the `credential_ref` column
+2. If `credential_ref` is empty/null:
+       Surface to operator: "no credential_ref set for <device> — edit
+       the device in Streamlit → Inventory Search to set it, then retry."
+       STOP. Do not guess a key name.
+3. infisical-mcp.list_paths("/adminlm/it-systems/")
+   → confirm the credential_ref key actually exists in the vault
+4. infisical-mcp.get_secret("/adminlm/it-systems/", <credential_ref>)
+   → returns {secretValue, ...}
+5. <use the value in the calling tool — SSH, WinRM, vSphere API, etc.>
+6. <discard the value — no echo, no log, no persistence>
+```
+
+The `credential_ref` column on every inventory device is the operator's
+explicit pointer from "this device" to "the Infisical key that
+authenticates to it". This avoids the agent having to guess key names
+from system type, hostname, or convention. If the operator hasn't set
+it, step 2 surfaces that to them; the failure mode is "operator sets
+it" rather than "agent invents a key name and fails".
+
+This flow is the **primary** path for v1.0. The bare `list_paths` →
+`get_secret` flow (below) is the fallback when there's no inventory
+device (e.g. authenticating to a vendor portal that's not in the
+inventory).
 
 ## Example usage
 
 **Scenario:** the user asks "reboot the Windows file server WinSrv-01".
 
 ```
-> user: "reboot WinSrv-01"
-> agent: list_systems()                              # discover what's available
->         → ["ad", "ssh", "vmware", "winrm", ...]
-> agent: list_paths("/adminlm/it-systems/winrm/")    # find the WinRM cred key
->         → [{secretKey: "WINSRV01_WINRM_PASS", secretPath: "/adminlm/it-systems/winrm/", updatedAt: "..."}]
-> agent: get_secret("/adminlm/it-systems/winrm/", "WINSRV01_WINRM_PASS")
->         → {secretValue: "<value>", ...}
-> agent: <uses value in mcp__server__windows__reboot("WinSrv-01")>
-> agent: <discards the value — no echo, no log, no persistence>
+|> user: "reboot WinSrv-01"
+|> agent: inventory_mcp__lookup_by_hostname("WinSrv-01")
+|>         → {device_id, hostname, ip_address, credential_ref: "WINSRV01_WINRM_PASS", ...}
+|> agent: infisical_mcp__list_paths("/adminlm/it-systems/")
+|>         → [{secretKey: "WINSRV01_WINRM_PASS", secretPath: "/adminlm/it-systems/", ...}]
+|> agent: infisical_mcp__get_secret("/adminlm/it-systems/", "WINSRV01_WINRM_PASS")
+|>         → {secretValue: "<value>", ...}
+|> agent: <uses value in mcp__server__windows__reboot("WinSrv-01")>
+|> agent: <discards the value — no echo, no log, no persistence>
 ```
 
 Fetch → use → log → discard. The agent never holds the secret
@@ -110,12 +163,13 @@ persistently.
 **Scenario:** the user asks "what can we authenticate against?"
 
 ```
-> user: "what customer systems have credentials configured?"
-> agent: list_systems() → ["ad", "ssh", "vmware", "saas-api-1"]
-> agent: <reports back to the user with the system names>
+|> user: "what customer systems have credentials configured?"
+|> agent: infisical_mcp__list_paths("/adminlm/it-systems/")
+|>         → [{secretKey, secretPath, updatedAt}, ...]
+|> agent: <reports back to the user with the system names derived from secretPath>
 ```
 
-No values are ever exposed to the user from a `list_*` call. If the
+No values are ever exposed to the user from a list call. If the
 user asks "show me the AD password", refuse — that's operator-only via
 the Streamlit Secrets page.
 
