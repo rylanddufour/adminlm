@@ -93,6 +93,14 @@ services:
       # not a named human) but the audit row benefits from a stable
       # user_id for grouping in Grafana.
       - INFISICAL_MCP_AUDIT_USER_ID=${INFISICAL_MCP_AUDIT_USER_ID:-agent-it_admin}
+      # Which Hermes profiles may read the vault (BACKLOG #94 Phase 5).
+      # The gateway's MCP discovery reads the ROOT ~/.hermes/config.yaml
+      # for every profile, so registering infisical-mcp there exposes the
+      # tool list to the default (customer-facing) profile as well. The
+      # gateway sends an X-Hermes-Profile identity header per connection;
+      # the server denies any profile not in this list. Fail CLOSED — an
+      # absent header is denied. Comma-separated.
+      - INFISICAL_ALLOWED_PROFILES=${INFISICAL_ALLOWED_PROFILES:-it_admin}
       # ---- loki_logger output dir ----
       # alloy tails /var/lib/hermes/logs/adminlm-infisical-mcp/*.log
       # inside its own container (see config/alloy.yml — the

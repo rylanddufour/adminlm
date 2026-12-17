@@ -27,6 +27,16 @@
 #     All routed through a single `_hermes_request()` chokepoint that
 #     attaches the Authorization + X-Hermes-Profile headers.
 #
+#   * PROFILE ROUTING (BACKLOG #94 Phase 5 fix). The gateway multiplexes
+#     Hermes profiles by URL PATH PREFIX — /p/<profile>/... — and it
+#     IGNORES the X-Hermes-Profile request header when choosing a profile.
+#     Every URL built here therefore carries the /p/<profile> prefix.
+#     Without it a request lands on the DEFAULT profile, which has a
+#     different SOUL.md and no it_admin skills — so the agent answers
+#     "I have no access to any secrets" even though the vault is
+#     reachable. The header is still sent for gateway-side request logs,
+#     but it does not route.
+#
 #   * Run-id + chat-event lifecycle logging to loki_logger so the run
 #     / conversation can be traced end-to-end via Loki even though Loki
 #     does NOT have a `run_id` or `session_id` LABEL (Card 2's alloy.yml
@@ -113,8 +123,8 @@ except Exception:  # pragma: no cover - exercised only if symlink missing
 #                         works — Hermes routes it through to the
 #                         configured provider, OpenRouter in v1.0).
 #   HERMES_PROFILE      — Hermes profile to drive. Default "it_admin".
-#                         We pass it as a header so the gateway routes the
-#                         conversation through the right skill set; the
+#                         Selected by the /p/<profile> URL path prefix on
+#                         every request (see PROFILE ROUTING above). The
 #                         body itself does NOT include profile selection.
 
 
@@ -186,6 +196,44 @@ def hermes_profile() -> str:
     return os.environ.get("HERMES_PROFILE", "it_admin").strip() or "it_admin"
 
 
+def hermes_profile_prefix() -> str:
+    """Return the gateway URL path prefix that selects the active profile.
+
+    The gateway serves a specific Hermes profile under /p/<profile>/...
+    The "default" profile is served at the root with no prefix, so it
+    returns "" for that case.
+
+    This is the ONLY thing that selects the profile. The gateway does not
+    read the X-Hermes-Profile header for routing (see PROFILE ROUTING in
+    the module header).
+    """
+    profile = hermes_profile()
+    if not profile or profile == "default":
+        return ""
+    return f"/p/{profile}"
+
+
+def _with_profile_prefix(url: str) -> str:
+    """Insert the /p/<profile> prefix into a gateway URL, after the origin.
+
+    "http://host:8642/v1"      -> "http://host:8642/p/it_admin/v1"
+    "http://host:8642"         -> "http://host:8642/p/it_admin"
+    "http://host:8642/api/x"   -> "http://host:8642/p/it_admin/api/x"
+
+    Idempotent: a URL that already carries the prefix is returned as-is.
+    """
+    prefix = hermes_profile_prefix()
+    if not prefix:
+        return url
+    m = re.match(r"^(?P<origin>[a-zA-Z][a-zA-Z0-9+.\-]*://[^/]+)(?P<path>/.*)?$", url)
+    if not m:
+        return url
+    path = m.group("path") or ""
+    if path == prefix or path.startswith(prefix + "/"):
+        return url
+    return f"{m.group('origin')}{prefix}{path}"
+
+
 # ---------------------------------------------------------------------------
 # Low-level HTTP
 # ---------------------------------------------------------------------------
@@ -238,12 +286,16 @@ def _hermes_request(
             p = path[len("/v1"):]
         else:
             p = path.lstrip("/")
-    url = f"{base}/{p.lstrip('/')}"
+    # Route to the active profile: /p/<profile> goes between the origin and
+    # the path. Without this the gateway answers on the default profile,
+    # which lacks the it_admin SOUL + skills.
+    url = _with_profile_prefix(f"{base}/{p.lstrip('/')}")
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-        # X-Hermes-Profile: the gateway routes via this profile name.
-        # Card 1 verified the gateway reads it; safe default = "it_admin".
+        # X-Hermes-Profile: sent for gateway-side request attribution only.
+        # The gateway does NOT use this header for profile routing — the
+        # /p/<profile> URL prefix does. Safe default = "it_admin".
         "X-Hermes-Profile": hermes_profile(),
     }
     return httpx.request(
@@ -355,7 +407,7 @@ def start_chat(user: str, first_message: str) -> dict:
 
     Args:
         user: username (for audit logging only — body does NOT include it;
-            Hermes uses X-Hermes-Profile header for routing).
+            the profile is selected by the /p/<profile> URL prefix).
         first_message: the user's first prompt.
 
     Returns:
@@ -528,6 +580,8 @@ def _stream_chat_turn(json_body: dict):
         url = f"{base}/responses"
     else:
         url = f"{base}/v1/responses"
+    # Same profile routing as _hermes_request() — see PROFILE ROUTING.
+    url = _with_profile_prefix(url)
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",

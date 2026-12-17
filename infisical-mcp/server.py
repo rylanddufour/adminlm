@@ -57,6 +57,21 @@ from urllib.parse import quote
 import httpx
 from fastmcp import FastMCP
 
+try:
+    # FastMCP >= 2.x exposes the current HTTP request's headers. This is
+    # how the server learns WHICH Hermes profile connected (the gateway
+    # sends an X-Hermes-Profile identity header, resolved per profile).
+    from fastmcp.server.dependencies import get_http_headers
+except Exception:  # pragma: no cover - older fastmcp
+    def get_http_headers() -> dict:  # type: ignore[no-def]
+        return {}
+
+try:
+    from fastmcp.exceptions import ToolError
+except Exception:  # pragma: no cover - fastmcp layout differences
+    class ToolError(RuntimeError):  # type: ignore[no-redef]
+        """Raised to surface a tool-level error to the MCP client."""
+
 # loki_logger.py is bind-mounted from ../adminlm-ansible-stack at runtime
 # (see docker-compose.yml PYTHONPATH). If the import fails (e.g. running
 # this script outside of docker for a syntax check), the audit calls become
@@ -90,10 +105,66 @@ HTTP_TIMEOUT_SECONDS = float(os.environ.get("INFISICAL_HTTP_TIMEOUT", "5"))
 # an optional user_id field for grouping.
 AUDIT_USER_ID = os.environ.get("INFISICAL_MCP_AUDIT_USER_ID", "agent-it_admin")
 
+# Which Hermes profiles may read the vault (BACKLOG #94 Phase 5).
+#
+# The gateway's MCP discovery reads the ROOT ~/.hermes/config.yaml for
+# every profile, so registering infisical-mcp there necessarily exposes
+# the tools to the default (customer-facing) profile too. The gateway
+# sends an X-Hermes-Profile identity header on the MCP connection, so
+# the server can tell the profiles apart and fail CLOSED for any profile
+# that is not allowed.
+#
+# Comma-separated list of profile names. "default" would grant the
+# customer-facing profile vault access — do not add it casually.
+ALLOWED_PROFILES = tuple(
+    p.strip() for p in os.environ.get(
+        "INFISICAL_ALLOWED_PROFILES", "it_admin"
+    ).split(",") if p.strip()
+)
+PROFILE_HEADER = "X-Hermes-Profile"
+
 
 # ---------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------
+
+def _calling_profile() -> str:
+    """Return the Hermes profile name of the current MCP connection.
+
+    Empty string when the header is absent (a non-Hermes client, or a
+    gateway version that does not send it) — treated as NOT allowed.
+    """
+    try:
+        headers = get_http_headers() or {}
+    except Exception:
+        return ""
+    for key, value in headers.items():
+        if str(key).lower() == PROFILE_HEADER.lower():
+            return str(value).strip()
+    return ""
+
+
+def _profile_denied() -> dict | None:
+    """Return a structured error when the calling profile may not read.
+
+    None when the caller is allowed. Fail CLOSED: an absent/unknown
+    profile is denied, because "we could not tell who is asking" must
+    not become "everyone may read the vault".
+    """
+    if not ALLOWED_PROFILES:
+        return None  # no allowlist configured — open (explicit opt-out)
+    profile = _calling_profile()
+    if profile and profile in ALLOWED_PROFILES:
+        return None
+    return {
+        "error": "profile_not_allowed",
+        "message": (
+            f"Hermes profile '{profile or '(unknown)'}' is not authorized to read "
+            f"the Infisical vault. Allowed profiles: {', '.join(ALLOWED_PROFILES)}."
+        ),
+        "allowed_profiles": list(ALLOWED_PROFILES),
+    }
+
 
 def _require_config() -> dict | None:
     """Return a structured error if the agent token or project id is missing.
@@ -117,6 +188,19 @@ def _require_config() -> dict | None:
 
 def _auth_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {INFISICAL_AGENT_TOKEN}"}
+
+
+def _safe_log_event_tool_guard(func_sig: str) -> None:
+    """Audit a denied call: records the profile + tool, never a value."""
+    try:
+        log_event("infisical_mcp", {
+            "event": "profile_denied",
+            "tool": func_sig.split("(")[0].replace("def ", ""),
+            "profile": _calling_profile() or "(unknown)",
+            "allowed_profiles": list(ALLOWED_PROFILES),
+        })
+    except Exception:
+        pass
 
 
 def _safe_log_event(tool: str, path: str, secret_key: str | None,
@@ -249,6 +333,12 @@ def get_secret(secret_path: str, secret_key: str) -> dict:
         On failure: structured {error, ...} dict — see _transport_error /
             _http_error. NEVER a Python traceback.
     """
+
+    denied = _profile_denied()
+    if denied is not None:
+        _safe_log_event_tool_guard("get_secret")
+        return denied
+
     cfg_err = _require_config()
     if cfg_err is not None:
         _safe_log_event("get_secret", secret_path, secret_key,
@@ -320,6 +410,14 @@ def list_paths(path_prefix: str = DEFAULT_PATH_PREFIX) -> list[dict]:
         secretValue. On failure: [] plus a single-element list with an
         {error, ...} dict (the agent can pattern-match element[0]).
     """
+
+    denied = _profile_denied()
+    if denied is not None:
+        _safe_log_event_tool_guard("list_paths")
+        # This tool declares list[dict] — a denial dict would violate the
+        # schema. Raise instead so the client sees a clean tool error.
+        raise ToolError(denied["message"])
+
     cfg_err = _require_config()
     if cfg_err is not None:
         _safe_log_event("list_paths", path_prefix, None,
@@ -377,14 +475,20 @@ def list_paths(path_prefix: str = DEFAULT_PATH_PREFIX) -> list[dict]:
 
 @mcp.tool()
 def list_systems(path_prefix: str = DEFAULT_PATH_PREFIX) -> list[Any]:
-    """Enumerate unique system folder names under a path prefix. READ-ONLY.
+    """Enumerate system folders that actually contain secrets. READ-ONLY.
 
     DEPRECATED in v1.0 flat layout (operator decision 2026-10-27).
     v1.0 keeps secrets FLAT under /adminlm/it-systems/ — there are no
-    subfolders to enumerate. This tool will return [] for any v1.0 vault.
-    Kept in the tool surface (rather than removed) so the agent's tool
-    list stays stable; if a future v2.x re-introduces nested folders,
-    this tool starts returning useful data again without code changes.
+    per-system subfolders, so on a correctly-installed vault this
+    returns []. Kept in the tool surface (rather than removed) so the
+    agent's tool list stays stable.
+
+    Only folders that HOLD SECRETS are reported. An install that
+    predates the flat-layout change may still have empty leftover
+    folders (e.g. "ad"); those are filtered out here because a folder
+    with no secrets is not a system and must not be presented as one.
+    Without this filter the agent would report a leftover folder as a
+    configured system — the bug this guards against.
 
     Use list_paths() for discovery in v1.0 — it returns the same info
     (key + path + updatedAt) without relying on folder structure.
@@ -401,6 +505,14 @@ def list_systems(path_prefix: str = DEFAULT_PATH_PREFIX) -> list[Any]:
         traceback. The annotation is list[Any] because the failure
         element is a dict, not a str.
     """
+
+    denied = _profile_denied()
+    if denied is not None:
+        _safe_log_event_tool_guard("list_systems")
+        # This tool declares list[Any] — raise so the client sees a clean
+        # tool error rather than a malformed list.
+        raise ToolError(denied["message"])
+
     cfg_err = _require_config()
     if cfg_err is not None:
         _safe_log_event("list_systems", path_prefix, None,
@@ -427,12 +539,19 @@ def list_systems(path_prefix: str = DEFAULT_PATH_PREFIX) -> list[Any]:
     except Exception as e:
         return [_transport_error("list_systems", path_prefix, None, e)]  # type: ignore[list-item]
 
-    # /api/v2/folders response: { folders: [{id, name, ...}] }
+    # /api/v2/folders response: { folders: [{id, name, lastSecretModified, ...}] }
+    # Only folders that actually contain secrets count as a "system".
+    # An empty folder (lastSecretModified is null) is a leftover from an
+    # older pre-flat install, not a configured system — reporting it
+    # would have the agent describe a system the customer never set up.
     raw_folders = data.get("folders", []) if isinstance(data, dict) else []
     names: set[str] = set()
     for f in raw_folders:
-        if isinstance(f, dict) and isinstance(f.get("name"), str):
-            names.add(f["name"])
+        if not isinstance(f, dict) or not isinstance(f.get("name"), str):
+            continue
+        if not f.get("lastSecretModified"):
+            continue  # empty folder — not a system
+        names.add(f["name"])
 
     out = sorted(names)
     _safe_log_event("list_systems", path_prefix, None, success=True)

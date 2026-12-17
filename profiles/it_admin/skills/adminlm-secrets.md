@@ -35,32 +35,48 @@ design.
 
 ## Path taxonomy
 
-The vault is organised by IT system. Every secret lives under a folder
-named after the system it authenticates against:
+**v1.0 is FLAT.** Every customer IT secret lives directly under one
+path — there are NO per-system subfolders:
 
 ```
-/adminlm/it-systems/<system>/<secret_key>
+/adminlm/it-systems/<secret_key>
 ```
 
-Examples:
-
-- `/adminlm/it-systems/ad/<KEY>` — Active Directory account passwords
-- `/adminlm/it-systems/ssh/<KEY>` — SSH jump host credentials
-- `/adminlm/it-systems/vmware/<KEY>` — vCenter / ESXi accounts
-- `/adminlm/it-systems/saas-api-1/<KEY>` — third-party SaaS API keys
+The secret's `secretComment` (the "Comment" column in the Streamlit
+Secrets page) carries the semantic grouping — it says what the secret
+authenticates against ("ssh key for the linux fleet", "AD admin
+password", "vCenter root"). The *key name* plus the *comment* together
+describe the credential; there is no folder named after the system.
 
 The default scope for `list_paths` is `/adminlm/it-systems/` — the
-entire customer IT subtree. Pass an explicit prefix (e.g.
-`/adminlm/it-systems/ssh/`) to narrow the scan.
+entire customer IT subtree. Pass an explicit prefix to narrow the scan.
 
-**Note:** `list_systems()` is deprecated in v1.0 (the vault is flat —
-no system subfolders). Use `list_paths()` for discovery; the returned
-`secretPath` field tells you which logical system each key belongs to.
+### Reporting rules (read before answering)
 
-If the system you need isn't reflected in any `secretPath` returned by
-`list_paths`, the customer hasn't added credentials for it yet —
-surface this as a "cannot proceed, add via Streamlit" instruction
-rather than guessing or trying common system names.
+These exist because a wrong answer here sends the operator chasing
+systems that do not exist.
+
+- **Discovery is `list_paths()` only.** Never call `list_systems()`
+  for discovery — it enumerates FOLDER names, and the v1.0 vault is
+  flat, so anything it returns is either empty or a leftover from an
+  older install. It is deprecated.
+- **Report only what a tool actually returned.** If `list_paths`
+  returned one secret, say there is one secret. Do not describe
+  systems, folders, or capabilities that no tool reported.
+- **Never expand a key or folder name into a product or protocol.**
+  `ad` is the literal string "ad" — do NOT render it as "Active
+  Directory", `ssh` as "SSH", `vmware` as "vSphere". A name is not
+  evidence of a system. If the grouping matters, quote the
+  `secretComment` verbatim.
+- **Do not fetch a secret value just to describe the vault.**
+  `list_paths` is the discovery surface. Call `get_secret` only when
+  you need the actual value to authenticate to something — and never
+  echo the value into the conversation.
+
+If the credential you need isn't in the `list_paths` result, the
+customer hasn't added it yet — surface this as a "cannot proceed, add
+via Streamlit" instruction rather than guessing a key name or
+inferring a system.
 
 ## Available MCP tools
 
@@ -92,20 +108,24 @@ underlying API included them. Strict discovery-only contract.
 
 Use this for ALL discovery in v1.0 (this is the primary "what secrets
 exist?" tool — `list_systems` is deprecated in the flat-layout vault).
-When you don't know what systems exist, start with the default prefix
-`/adminlm/it-systems/`; when you know the system, pass an explicit
-prefix (e.g. `/adminlm/it-systems/ssh/`) to narrow the scan. Sort
-order is stable across calls (by secretPath, then secretKey), so
-diffing two listings is meaningful.
+When you don't know what exists, start with the default prefix
+`/adminlm/it-systems/` — the whole customer IT subtree. Sort order is
+stable across calls (by secretPath, then secretKey), so diffing two
+listings is meaningful.
 
 ### `list_systems(path_prefix="/adminlm/it-systems/") -> list[str]`
 
-**Deprecated in v1.0.** The flat-layout vault has no system subfolders
-to enumerate, so this tool returns `[]` for every v1.0 customer. It is
-kept in the tool surface only so the agent's tool list stays stable —
-if a future v2.x re-introduces nested folders, this tool starts
-returning useful data again without code changes. **For v1.0, use
-`list_paths()` instead.**
+**Deprecated in v1.0 — do not call it.** The flat-layout vault has no
+system subfolders, so there is nothing for it to enumerate. It is
+kept in the tool surface only so the agent's tool list stays stable.
+**Use `list_paths()` instead.**
+
+It returns the names of FOLDERS that actually contain secrets. On a
+correctly-installed v1.0 vault that is `[]` — the secrets sit flat
+under `/adminlm/it-systems/`, not in per-system folders. An install
+that predates the flat-layout change may still have empty leftover
+folders (e.g. `ad`); those contain no secrets, so they are not
+"systems" and must never be reported as such.
 
 ## Credential-driven flow (primary pattern)
 

@@ -7,17 +7,31 @@
 # in the it_admin Hermes profile so the agent can call the three read-only
 # tools (get_secret, list_paths, list_systems).
 #
-# Default profile is NOT registered on purpose — infisical-mcp is an
-# IT_OPERATOR concern (the operator model is the agent that acts on the
-# customer's IT systems); the default customer-facing profile shouldn't
-# have vault access by default. Operators can explicitly register it for
-# additional profiles by passing the profile name as $1.
+# BACKLOG #94 Phase 5 fix — WHERE the server is registered:
+#
+# The gateway's MCP discovery reads the ROOT ~/.hermes/config.yaml for
+# EVERY profile. A mcp_servers block in ~/.hermes/profiles/<p>/config.yaml
+# is NOT consulted for discovery — verified empirically (removing the root
+# entry while leaving the it_admin profile entry in place made it_admin
+# discovery register ZERO servers). So the server MUST be registered in the
+# root config or no profile gets the tools at all.
+#
+# That means the default (customer-facing) profile can also see the tool
+# list. Access is therefore gated PER-PROFILE at the server: the gateway
+# sends an X-Hermes-Profile identity header (identity_header below,
+# value_from: profile) and infisical-mcp denies any profile not in
+# INFISICAL_ALLOWED_PROFILES (default: it_admin). The server fails
+# CLOSED — an absent profile header is denied.
+#
+# So: register in BOTH the root config ("default" here means the root
+# config) and the named profile, and let the server enforce who may read.
 set -e
 
 if [ $# -lt 1 ]; then
     echo "Usage: $0 <profile_name> [profile_name ...]"
-    echo "Example: $0 it_admin"
-    echo "  (registers infisical-mcp in the it_admin profile; loopback-only)"
+    echo "Example: $0 default it_admin"
+    echo "  (registers infisical-mcp in the ROOT config + the named profiles;"
+    echo "   per-profile vault access is gated server-side; loopback-only)"
     exit 1
 fi
 
@@ -92,6 +106,9 @@ else:
         '  infisical-mcp:\n',
         '    url: http://localhost:8004/mcp\n',
         '    transport: streamable-http\n',
+        '    identity_header:\n',
+        '      name: X-Hermes-Profile\n',
+        '      value_from: profile\n',
     ]
     out = lines[:insert_idx] + new_entry + lines[insert_idx:]
     with open(path, 'w') as f:
@@ -107,6 +124,9 @@ mcp_servers:
   infisical-mcp:
     url: http://localhost:8004/mcp
     transport: streamable-http
+    identity_header:
+      name: X-Hermes-Profile
+      value_from: profile
 EOF
         chmod 600 "$config_path"
         echo "infisical-mcp registered in profile '$profile' [$config_path]"
