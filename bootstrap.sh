@@ -25,9 +25,9 @@ set -e
 # Or to skip migration safety, edit ~/adminlm/VERSION to match the new shipped version.
 # ============================================
 
-SHIPPED_VERSION_FILE="$(dirname "${BASH_SOURCE[0]:-$0}")/VERSION"
+SHIPPED_VERSION_FILE="$(realpath "$(dirname "${BASH_SOURCE[0]:-$0}")/VERSION" 2>/dev/null \
+    || echo "$(dirname "${BASH_SOURCE[0]:-$0}")/VERSION")"
 SHIPPED_VERSION="$(cat "$SHIPPED_VERSION_FILE" 2>/dev/null || echo "")"
-INSTALLED_VERSION_FILE="$INSTALL_BASE_DIR/adminlm/VERSION"
 
 # Skip the version-mismatch halt when ADMINLM_SKIP_VERSION_CHECK=1. The
 # adminlm-upgrade helper sets this — it has already validated the upgrade
@@ -67,6 +67,9 @@ HERMES_HOME="${HERMES_HOME:-$INSTALL_BASE_DIR/.hermes}"
 DOCKER_COMPOSE_VERSION="${DOCKER_COMPOSE_VERSION:-2.24.0}"
 HERMES_PORT="${HERMES_PORT:-9119}"
 HERMES_USER="${HERMES_USER:-$USER}"
+
+# Backfill INSTALLED_VERSION_FILE now that $INSTALL_BASE_DIR is known.
+INSTALLED_VERSION_FILE="$INSTALL_BASE_DIR/adminlm/VERSION"
 
 # Colors
 RED='\033[0;31m'
