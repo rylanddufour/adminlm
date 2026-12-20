@@ -25,10 +25,15 @@ set -e
 # Or to skip migration safety, edit ~/adminlm/VERSION to match the new shipped version.
 # ============================================
 
-SHIPPED_VERSION="$(cat "$(dirname "${BASH_SOURCE[0]:-$0}")/VERSION" 2>/dev/null || echo "")"
+SHIPPED_VERSION_FILE="$(dirname "${BASH_SOURCE[0]:-$0}")/VERSION"
+SHIPPED_VERSION="$(cat "$SHIPPED_VERSION_FILE" 2>/dev/null || echo "")"
 INSTALLED_VERSION_FILE="$INSTALL_BASE_DIR/adminlm/VERSION"
 
-if [[ -n "$SHIPPED_VERSION" && -f "$INSTALLED_VERSION_FILE" ]]; then
+# Skip the version-mismatch halt when ADMINLM_SKIP_VERSION_CHECK=1. The
+# adminlm-upgrade helper sets this — it has already validated the upgrade
+# itself (it pulled the new code before re-running bootstrap). Useful also
+# for the host-side upgrade-watcher cron job.
+if [[ -n "$SHIPPED_VERSION" && -f "$INSTALLED_VERSION_FILE" && "${ADMINLM_SKIP_VERSION_CHECK:-}" != "1" ]]; then
     INSTALLED_VERSION="$(cat "$INSTALLED_VERSION_FILE" 2>/dev/null || echo "")"
     if [[ "$INSTALLED_VERSION" != "$SHIPPED_VERSION" ]]; then
         echo "============================================"
@@ -45,7 +50,7 @@ if [[ -n "$SHIPPED_VERSION" && -f "$INSTALLED_VERSION_FILE" ]]; then
         echo "    rm $INSTALLED_VERSION_FILE && cd $INSTALL_BASE_DIR/adminlm && git pull && bash bootstrap.sh"
         echo ""
         echo "    # Skip migration safety (advanced; ONLY if you know what's changing):"
-        echo "    echo $SHIPPED_VERSION > $INSTALLED_VERSION_FILE && bash bootstrap.sh"
+        echo "    ADMINLM_SKIP_VERSION_CHECK=1 bash bootstrap.sh"
         echo ""
         exit 0
     fi
@@ -85,6 +90,14 @@ log_error() { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 CLI_API_KEY=""
 CLI_PROVIDER="openrouter"
 CLI_MODEL=""
+# CLI_PROVIDER_SET distinguishes "user explicitly passed --provider" from
+# the default value. Used by resolve_provider_model to require --api-key
+# alongside an explicit --provider (so an unattended run with a half-set
+# CLI doesn't silently fall into the wizard and hang).
+CLI_PROVIDER_SET=false
+# CLI_NON_INTERACTIVE disables every interactive prompt. The upgrade
+# helper sets this so an unattended upgrade can never block on stdin.
+CLI_NON_INTERACTIVE=false
 AUTO_DEPLOY=true
 DASHBOARD_USER="admin"
 # BACKLOG #64 (v1.0 customer-facing deployment). The customer-facing services
@@ -102,11 +115,16 @@ while [[ $# -gt 0 ]]; do
             ;;
         --provider)
             CLI_PROVIDER="$2"
+            CLI_PROVIDER_SET=true
             shift 2
             ;;
         --model)
             CLI_MODEL="$2"
             shift 2
+            ;;
+        --non-interactive)
+            CLI_NON_INTERACTIVE=true
+            shift
             ;;
         --auto-deploy)
             AUTO_DEPLOY=true
@@ -127,6 +145,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --api-key KEY       Your LLM provider API key"
             echo "  --provider NAME     Provider: openai, anthropic, openrouter, google (default: openrouter)"
             echo "  --model MODEL       Model name (optional)"
+            echo "  --non-interactive   Never prompt; fail with a clear error instead (used by adminlm-upgrade)"
             echo "  --auto-deploy       Automatically deploy stack after setup (default)"
             echo "  --no-auto-deploy    Skip auto-deploy"
             echo "  --dashboard-user USER   Username for the Hermes dashboard (default: admin)"
@@ -135,6 +154,9 @@ while [[ $# -gt 0 ]]; do
             echo "  $0 --api-key sk-xxx --provider openrouter"
             echo "  $0 --api-key sk-xxx --provider openai --model gpt-4o"
             echo "  $0                  # Interactive mode"
+            echo ""
+            echo "Upgrades (existing install) reuse the provider/model/API key already"
+            echo "present in ~/.hermes/config.yaml and ~/.hermes/.env — no prompt."
             exit 0
             ;;
         *)
@@ -241,25 +263,117 @@ interactive_get_api_key() {
 # Provider/Model Resolution
 # ============================================
 
+# Read a scalar out of the `model:` block of a Hermes config.yaml.
+#   $1 = path to config.yaml
+#   $2 = key under `model:` (e.g. "default", "provider")
+# Prints the unquoted value, or nothing if the key is absent.
+#
+# The block is bounded: a new top-level key ends it, so a `default:` that
+# belongs to some later section can never be picked up by mistake.
+read_model_scalar() {
+    local config_yaml="$1"
+    local key="$2"
+
+    [ -f "$config_yaml" ] || return 0
+
+    local value
+    value=$(awk -v want="$key" '
+        /^[^[:space:]#]/ { in_model = 0 }
+        /^model:[[:space:]]*$/ { in_model = 1; next }
+        in_model && $1 == want":" { print $2; exit }
+    ' "$config_yaml" 2>/dev/null | head -1)
+
+    # Strip surrounding quotes (config.yaml stores them as "value").
+    value="${value#\"}"; value="${value%\"}"
+    value="${value#\'}"; value="${value%\'}"
+
+    printf '%s' "$value"
+}
+
+# Reuse Existing Provider/Model (BACKLOG #101)
+#
+# An upgrade re-runs bootstrap on a host that is ALREADY configured. The
+# previous code fell straight through to the interactive wizard, so an
+# unattended upgrade either blocked forever on a prompt nobody was there
+# to answer, or was answered with blanks.
+#
+# Reads the provider/model back out of the existing installation:
+#   provider  ~/.hermes/config.yaml  ->  model.provider
+#   model     ~/.hermes/config.yaml  ->  model.default
+#   api key   ~/.hermes/.env         ->  ${PROVIDER_ENV_VARS[provider]}
+#
+# Returns 0 when a complete, usable configuration was found and populates
+# PROVIDER / MODEL / API_KEY. Returns 1 otherwise (nothing to reuse).
+read_existing_provider_model() {
+    local config_yaml="$HERMES_HOME/config.yaml"
+    local env_file="$HERMES_HOME/.env"
+
+    [ -f "$config_yaml" ] || return 1
+    [ -f "$env_file" ] || return 1
+
+    local configured_provider existing_model env_var existing_key
+
+    configured_provider=$(read_model_scalar "$config_yaml" "provider")
+    existing_model=$(read_model_scalar "$config_yaml" "default")
+
+    # Pick the provider whose credential is actually present in .env.
+    # The configured provider wins when its key is there; otherwise fall
+    # back to whichever provider key exists (config.yaml may say "auto",
+    # or name a provider the .env does not carry a key for).
+    local candidate
+    for candidate in "$configured_provider" openrouter openai anthropic google; do
+        [ -n "$candidate" ] || continue
+        [ -n "${PROVIDER_ENV_VARS[$candidate]:-}" ] || continue
+        env_var="${PROVIDER_ENV_VARS[$candidate]}"
+        existing_key=$(grep -m1 "^${env_var}=" "$env_file" 2>/dev/null | cut -d= -f2- | tr -d '\r')
+        if [ -n "$existing_key" ]; then
+            PROVIDER="$candidate"
+            MODEL="$existing_model"
+            API_KEY="$existing_key"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
 resolve_provider_model() {
     # If CLI args provided, use them
     if [ -n "$CLI_API_KEY" ]; then
         PROVIDER="$CLI_PROVIDER"
-        
+
         MODEL="$CLI_MODEL"
-        
+
         API_KEY="$CLI_API_KEY"
-        
+
         # Validate provider
         if [ -z "${PROVIDER_ENV_VARS[$PROVIDER]}" ]; then
             log_error "Unknown provider: $PROVIDER"
             log_info "Valid providers: ${!PROVIDER_ENV_VARS[@]}"
             exit 1
         fi
-        
+
         return 0
     fi
-    
+
+    # BACKLOG #101: an upgrade re-runs bootstrap on an already-configured
+    # host. Reuse what is already there instead of re-prompting.
+    if read_existing_provider_model; then
+        log_info "Reusing existing LLM configuration: provider=$PROVIDER model=${MODEL:-<unset>}"
+        return 0
+    fi
+
+    # Nothing configured AND nobody to ask — fail loudly rather than
+    # blocking on a prompt that will never be answered. Triggered by
+    #   (a) --non-interactive (the adminlm-upgrade helper always sets this)
+    #   (b) stdin is not a TTY (e.g. `bash bootstrap.sh </dev/null`)
+    if [ "$CLI_NON_INTERACTIVE" = true ] || [ ! -t 0 ]; then
+        log_error "No LLM provider configured, and this run cannot prompt for one."
+        log_error "  Re-run with:  bash bootstrap.sh --api-key KEY --provider NAME"
+        log_error "  Or set OPENROUTER_API_KEY in $HERMES_HOME/.env"
+        exit 1
+    fi
+
     # Interactive mode
     interactive_select_provider
     interactive_select_model
@@ -636,26 +750,140 @@ substitute_host_ip() {
 # Configure Hermes with API Key
 # ============================================
 
+# ============================================
+# .env Editing Helpers (BACKLOG #101)
+# ============================================
+#
+# These exist so an existing ~/.hermes/.env can be edited surgically — one
+# key at a time — instead of being truncated and rewritten. The old code
+# rewrote the whole file, which silently dropped API_SERVER_KEY and rotated
+# it out from under every client that held the old value.
+#
+# Both helpers preserve the file mode and every line they do not own.
+
+# set_env_key <file> <KEY> <VALUE>
+# Replaces the value of KEY=... in place, or appends the line if absent.
+# Refuses to write an empty value.
+set_env_key() {
+    local file="$1" key="$2" value="$3"
+    [ -f "$file" ] || return 1
+    [ -n "$value" ] || return 1
+
+    local tmp="$file.tmp.$$"
+    local existing_value
+    existing_value=$(grep -m1 "^${key}=" "$file" 2>/dev/null | cut -d= -f2- | tr -d '\r')
+    if [ "$existing_value" = "$value" ]; then
+        return 0
+    fi
+
+    if grep -q "^${key}=" "$file" 2>/dev/null; then
+        # Update in place via a simple awk so values with sed-special
+        # characters (& / \ / |) round-trip cleanly.
+        KEY_NAME="$key" KEY_VALUE="$value" awk '
+            BEGIN { done = 0 }
+            $0 ~ "^" ENVIRON["KEY_NAME"] "=" {
+                if (!done) { print ENVIRON["KEY_NAME"] "=" ENVIRON["KEY_VALUE"]; done = 1 }
+                next
+            }
+            { print }
+            END { if (!done) print ENVIRON["KEY_NAME"] "=" ENVIRON["KEY_VALUE"] }
+        ' "$file" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    else
+        cp "$file" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+        printf '%s=%s\n' "$key" "$value" >> "$tmp"
+    fi
+
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    return 0
+}
+
+# set_env_comment <file> <Label> <Value>
+# Updates a "# Label: value" header comment in place. No-op when absent.
+set_env_comment() {
+    local file="$1" label="$2" value="$3"
+    [ -f "$file" ] || return 1
+
+    local tmp="$file.tmp.$$"
+    if grep -q "^# ${label}:" "$file" 2>/dev/null; then
+        LABEL_NAME="$label" LABEL_VALUE="$value" awk '
+            BEGIN { done = 0 }
+            $0 ~ "^# " ENVIRON["LABEL_NAME"] ":" {
+                if (!done) { print "# " ENVIRON["LABEL_NAME"] ": " ENVIRON["LABEL_VALUE"]; done = 1 }
+                next
+            }
+            { print }
+        ' "$file" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    fi
+    rm -f "$tmp"
+    return 0
+}
+
 configure_hermes_api() {
     local env_file="$HERMES_HOME/.env"
     local env_var="${PROVIDER_ENV_VARS[$PROVIDER]}"
-    
+
     log_info "Configuring Hermes with $PROVIDER provider..."
-    
-    # Write .env file
-    cat > "$env_file" <<EOF
-# LLM Provider Configuration
-# Generated by bootstrap.sh v2.1
 
-# Provider: $PROVIDER
-# Model: ${MODEL:-default}"
-${env_var}=${API_KEY}
+    # BACKLOG #101: the previous implementation truncated ~/.hermes/.env on
+    # every run (`cat > "$env_file"`). That silently dropped API_SERVER_KEY
+    # — and provision_api_server_key() then minted a fresh one, rotating the
+    # key out from under every client that still held the old value. It also
+    # blanked the provider key whenever the interactive wizard was skipped.
+    #
+    # New contract:
+    #   * An existing .env is NEVER truncated. Only the lines bootstrap owns
+    #     (the provider key, GATEWAY_ALLOW_ALL_USERS, the two header
+    #     comments) are touched. Everything else — API_SERVER_KEY, operator
+    #     additions, other provider credentials — survives byte-for-byte.
+    #   * An existing credential is never overwritten with an empty value.
+    #   * A fresh install still gets the same file shape as before.
 
-# Allow all users (change for production security)
-GATEWAY_ALLOW_ALL_USERS=true
-EOF
+    if [ ! -f "$env_file" ]; then
+        local tmp_env="$env_file.tmp.$$"
+        {
+            echo "# LLM Provider Configuration"
+            echo "# Generated by bootstrap.sh v2.1"
+            echo ""
+            echo "# Provider: $PROVIDER"
+            echo "# Model: ${MODEL:-default}"
+            echo "${env_var}=${API_KEY}"
+            echo ""
+            echo "# Allow all users (change for production security)"
+            echo "GATEWAY_ALLOW_ALL_USERS=true"
+        } > "$tmp_env" 2>/dev/null || { rm -f "$tmp_env"; log_warn "Could not write $env_file"; return 0; }
+        chmod 600 "$tmp_env" 2>/dev/null || true
+        mv "$tmp_env" "$env_file" 2>/dev/null || { rm -f "$tmp_env"; log_warn "Could not install $env_file"; return 0; }
+        log_success "API key configured for $PROVIDER"
+    else
+        local existing_key
+        existing_key=$(grep -m1 "^${env_var}=" "$env_file" 2>/dev/null | cut -d= -f2- | tr -d '\r')
 
-    log_success "API key configured for $PROVIDER"
+        if [ -n "$API_KEY" ]; then
+            if [ "$existing_key" = "$API_KEY" ]; then
+                log_info "$env_var already set in $env_file; left unchanged"
+            else
+                set_env_key "$env_file" "$env_var" "$API_KEY" \
+                    && log_success "API key configured for $PROVIDER" \
+                    || log_warn "Could not update $env_var in $env_file"
+            fi
+        elif [ -n "$existing_key" ]; then
+            log_info "No API key supplied; keeping the existing $env_var in $env_file"
+        else
+            log_warn "No API key available and no existing $env_var in $env_file — LLM calls will fail until one is set"
+        fi
+
+        set_env_comment "$env_file" "Provider" "$PROVIDER"
+        set_env_comment "$env_file" "Model" "${MODEL:-default}"
+
+        if ! grep -q '^GATEWAY_ALLOW_ALL_USERS=' "$env_file" 2>/dev/null; then
+            printf '\n# Allow all users (change for production security)\nGATEWAY_ALLOW_ALL_USERS=true\n' >> "$env_file" 2>/dev/null || true
+        fi
+
+        chmod 600 "$env_file" 2>/dev/null || true
+    fi
 
     # Apply provider + model to the default profile's config.yaml
     if [ -f "$HERMES_HOME/hermes-agent/.hermes/bin/hermes" ]; then
@@ -4021,6 +4249,108 @@ except Exception:
 }
 
 # ============================================
+# Install Upgrade Helper
+# ============================================
+#
+# BACKLOG #81 — ship the customer-facing one-liner for upgrade + rollback.
+# Idempotent: re-runs of bootstrap only rewrite the helper when its bytes
+# differ from the source. Called on every bootstrap so fresh installs AND
+# upgrades always receive the current helper version.
+install_upgrade_helper() {
+    local infra_dir="${INFRA_DIR:?INFRA_DIR not set — main() must clone repo first}"
+    local src="$infra_dir/scripts/adminlm-upgrade.sh"
+    local dst="$infra_dir/adminlm-upgrade"
+
+    if [ ! -f "$src" ]; then
+        log_warn "adminlm-upgrade.sh source not found at $src; skipping"
+        return 0
+    fi
+
+    if [ -f "$dst" ] && cmp -s "$src" "$dst"; then
+        log_info "adminlm-upgrade helper already up to date at $dst"
+        return 0
+    fi
+
+    log_info "Installing adminlm-upgrade helper to $dst..."
+    local tmp_dst="$dst.tmp.$$"
+    if ! cp "$src" "$tmp_dst"; then
+        rm -f "$tmp_dst"
+        log_warn "Could not stage adminlm-upgrade helper; skipping"
+        return 0
+    fi
+    chmod +x "$tmp_dst"
+    chmod u+rwX,go-rwx "$tmp_dst"
+    if ! mv "$tmp_dst" "$dst"; then
+        rm -f "$tmp_dst"
+        log_warn "Could not install adminlm-upgrade helper; skipping"
+        return 0
+    fi
+
+    log_success "adminlm-upgrade installed (run ~/adminlm/adminlm-upgrade to check for updates)"
+}
+
+# ============================================
+# Install Upgrade Watcher + Cron (BACKLOG #103)
+# ============================================
+#
+# The dashboard's Upgrade page writes a flag file into the streamlit-ui
+# shared data directory when the admin clicks "Upgrade now". A cron job
+# on the host polls the flag every minute and runs the helper when present,
+# streaming output back into the same directory for the page to display.
+#
+# Idempotent: re-running bootstrap only touches the watcher when its bytes
+# differ from the source; the cron entry is updated in place.
+install_upgrade_watcher() {
+    local infra_dir="${INFRA_DIR:?INFRA_DIR not set — main() must clone repo first}"
+    local src="$infra_dir/scripts/upgrade-watcher.sh"
+    local dst="$infra_dir/scripts/upgrade-watcher.sh"
+    local data_dir="$infra_dir/streamlit-ui-stack/data"
+
+    # Source lives in the repo; "install" is a chmod + the data dir.
+    if [ ! -f "$src" ]; then
+        log_warn "upgrade-watcher.sh source not found at $src; skipping"
+        return 0
+    fi
+
+    chmod +x "$src" 2>/dev/null || true
+
+    mkdir -p "$data_dir" 2>/dev/null || {
+        log_warn "Could not create $data_dir; watcher may misbehave"
+    }
+    # Touch the status file so the page reads a valid JSON on first load.
+    [ -f "$data_dir/upgrade-status.json" ] || printf '%s\n' \
+        '{"state": "idle", "started_at": null, "finished_at": null, "exit_code": null, "version": null}' \
+        > "$data_dir/upgrade-status.json" 2>/dev/null || true
+    [ -f "$data_dir/upgrade.log" ] || : > "$data_dir/upgrade.log" 2>/dev/null || true
+    chmod 644 "$data_dir/upgrade-status.json" "$data_dir/upgrade.log" 2>/dev/null || true
+
+    # Register the cron entry. We don't add a second copy if one already
+    # points at this exact dst path.
+    if command -v crontab >/dev/null 2>&1; then
+        local marker="# adminlm-upgrade-watcher"
+        local entry="* * * * * $dst >> $data_dir/upgrade-watcher.log 2>&1 $marker"
+        local current
+        current="$(crontab -l 2>/dev/null || true)"
+        if printf '%s\n' "$current" | grep -Fq "$marker"; then
+            # Refresh entry in place — drop old lines with the marker and append the new one.
+            local refreshed
+            refreshed=$(printf '%s\n' "$current" | grep -vF "$marker"; printf '%s\n' "$entry")
+            printf '%s\n' "$refreshed" | crontab - 2>/dev/null \
+                && log_info "Refreshed upgrade-watcher cron entry" \
+                || log_warn "Could not refresh upgrade-watcher cron entry"
+        else
+            printf '%s\n%s\n' "$current" "$entry" | crontab - 2>/dev/null \
+                && log_success "Added upgrade-watcher cron entry (* * * * *)" \
+                || log_warn "Could not register upgrade-watcher cron entry"
+        fi
+    else
+        log_warn "crontab(1) not available; upgrade-watcher will not run automatically"
+    fi
+
+    log_success "upgrade-watcher installed at $dst (cron every minute)"
+}
+
+# ============================================
 # Main
 # ============================================
 
@@ -4184,15 +4514,42 @@ main() {
     deploy_adminlm_ansible_stack
     deploy_streamlit_ui_stack
 
+    # BACKLOG #81 / #103: deploy the upgrade helper + watcher so the
+    # customer can run `~/adminlm/adminlm-upgrade` from the CLI or click
+    # the "Upgrade now" button on the dashboard's Upgrade page. The watcher
+    # runs every minute via cron and triggers the helper when the
+    # streamlit-ui page writes a request flag into the shared data dir.
+    install_upgrade_helper
+    install_upgrade_watcher
+
     # Print customer-facing access summary (URLs, credentials, ports, hints)
     print_access_summary
 
     # Write VERSION sentinel so the next bootstrap run can detect installed-vs-shipped mismatch.
     # Only writes when this script was invoked from a checkout that carries a VERSION file
     # (SHIPPED_VERSION is non-empty, set in the top-of-file sentinel block).
+    #
+    # BACKLOG #101: the previous `echo "$SHIPPED_VERSION" > "$INSTALLED_VERSION_FILE"`
+    # appended a trailing newline. On a standard install the installed path IS the
+    # tracked repo file ($INSTALL_BASE_DIR/adminlm/VERSION), so every bootstrap run
+    # left the working tree dirty — and a later `git pull --ff-only` then refused to
+    # move a file that upstream had bumped. Compare-and-skip; copy exact bytes
+    # when an actual write is needed.
     if [[ -n "$SHIPPED_VERSION" ]]; then
-        echo "$SHIPPED_VERSION" > "$INSTALLED_VERSION_FILE"
-        log_success "Wrote AdminLM $SHIPPED_VERSION to $INSTALLED_VERSION_FILE"
+        local shipped_file="$SHIPPED_VERSION_FILE"
+        local installed_file="$INSTALLED_VERSION_FILE"
+
+        if [[ -f "$installed_file" && -f "$shipped_file" ]] && cmp -s "$shipped_file" "$installed_file"; then
+            log_info "VERSION sentinel already current at $installed_file ($SHIPPED_VERSION)"
+        elif [[ -f "$shipped_file" ]]; then
+            cp -f "$shipped_file" "$installed_file" 2>/dev/null \
+                && log_success "Wrote AdminLM $SHIPPED_VERSION to $installed_file" \
+                || log_warn "Could not write $installed_file"
+        else
+            printf '%s' "$SHIPPED_VERSION" > "$installed_file" 2>/dev/null \
+                && log_success "Wrote AdminLM $SHIPPED_VERSION to $installed_file" \
+                || log_warn "Could not write $installed_file"
+        fi
     fi
 
     # Customer-facing post-install print (Streamlit URL, creds reminder,
