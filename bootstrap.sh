@@ -2783,25 +2783,31 @@ EOF
     log_success "Infisical stack deployed (infisical on 127.0.0.1:8090, postgres + redis on infisical network)"
 
     # ------------------------------------------------------------------
-    # 3) Wait for /api/status to return 200 (up to 60s, per BACKLOG #94 AC).
+    # 3) Wait for /api/status to return 200. Infisical's first boot can take
+    #    10-15 minutes (postgres 14 migrations + redis warmup + bootstrap
+    #    endpoint registration). The old 60s cap (BACKLOG #94 AC) was based on
+    #    a fast-boot assumption and silently bailed before the bootstrap API
+    #    retry loop below could run, leaving operator env un-written and
+    #    streamlit-ui un-deployed. We poll up to 60 iterations × 15s = 15 min
+    #    and DO NOT bail on timeout — the bootstrap API retry loop will try
+    #    anyway (POST /api/v1/admin/bootstrap can succeed before /api/status
+    #    returns 200 in some warmup races, so we keep going either way).
     # ------------------------------------------------------------------
-    log_info "Waiting for Infisical API to become healthy (up to 60s)..."
+    log_info "Waiting for Infisical API to become healthy (up to 15 min)..."
     local status_code
     local i
-    for i in $(seq 1 12); do
+    for i in $(seq 1 60); do
         status_code=$(curl -sS -o /dev/null --max-time 5 -w '%{http_code}' \
             http://127.0.0.1:8090/api/status 2>/dev/null || echo "000")
         if [ "$status_code" = "200" ]; then
-            log_success "Infisical /api/status: HTTP 200 (after ~$((i * 5))s)"
+            log_success "Infisical /api/status: HTTP 200 (after ~$((i * 15))s)"
             break
         fi
-        sleep 5
+        [ $i -lt 60 ] && sleep 15
     done
     if [ "$status_code" != "200" ]; then
-        log_warn "Infisical /api/status: HTTP $status_code after 60s — first-boot bootstrap will likely fail"
+        log_warn "Infisical /api/status: HTTP $status_code after 15 min — bootstrap API retry loop will try POST anyway"
         log_warn "  Diagnose: docker logs infisical ; docker ps | grep infisical"
-        # Don't bail — operator can re-run after the stack is fully up.
-        return 0
     fi
 
     # ------------------------------------------------------------------
