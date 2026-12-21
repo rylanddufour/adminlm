@@ -4367,12 +4367,15 @@ install_upgrade_watcher() {
     mkdir -p "$data_dir" 2>/dev/null || {
         log_warn "Could not create $data_dir; watcher may misbehave"
     }
-    # Touch the status file so the page reads a valid JSON on first load.
+    # Touch the status files so the page reads a valid JSON on first load.
+    # version.json is empty here; the watcher fills it on its first tick.
     [ -f "$data_dir/upgrade-status.json" ] || printf '%s\n' \
         '{"state": "idle", "started_at": null, "finished_at": null, "exit_code": null, "version": null}' \
         > "$data_dir/upgrade-status.json" 2>/dev/null || true
+    [ -f "$data_dir/version.json" ] || printf '%s\n' '{}' \
+        > "$data_dir/version.json" 2>/dev/null || true
     [ -f "$data_dir/upgrade.log" ] || : > "$data_dir/upgrade.log" 2>/dev/null || true
-    chmod 644 "$data_dir/upgrade-status.json" "$data_dir/upgrade.log" 2>/dev/null || true
+    chmod 644 "$data_dir/upgrade-status.json" "$data_dir/version.json" "$data_dir/upgrade.log" 2>/dev/null || true
 
     # Register the cron entry. We don't add a second copy if one already
     # points at this exact dst path.

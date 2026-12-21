@@ -1,10 +1,16 @@
 #!/bin/bash
 # AdminLM upgrade watcher (BACKLOG #103).
 #
-# Polls the streamlit-ui shared data directory for an upgrade-request
-# flag written by the dashboard's Upgrade page. When the flag is present,
-# runs ~/adminlm/adminlm-upgrade --install --yes non-interactively and
-# records status + output so the page can render progress.
+# Two responsibilities:
+#
+#   (A) Version check — on every tick, write data/version.json with the
+#       installed vs available (origin/main) VERSION/HEAD/date so the
+#       dashboard's Upgrade page can render a meaningful "Update available"
+#       banner without needing `git` inside the streamlit-ui container.
+#
+#   (B) Upgrade trigger — when streamlit writes data/upgrade-requested,
+#       run ~/adminlm/adminlm-upgrade --install --yes, record status + log
+#       back into the shared data directory.
 #
 # Registered as a cron entry by bootstrap.sh:
 #     * * * * * /home/.../adminlm/scripts/upgrade-watcher.sh >> /home/.../adminlm/streamlit-ui-stack/data/upgrade-watcher.log 2>&1
@@ -19,6 +25,7 @@ DATA_DIR="$ADMINLM_HOME/streamlit-ui-stack/data"
 REQUEST_FLAG="$DATA_DIR/upgrade-requested"
 STATUS_FILE="$DATA_DIR/upgrade-status.json"
 LOG_FILE="$DATA_DIR/upgrade.log"
+VERSION_FILE="$DATA_DIR/version.json"
 WATCHER_LOG="$DATA_DIR/upgrade-watcher.log"
 
 mkdir -p "$DATA_DIR" 2>/dev/null || exit 0
@@ -30,6 +37,50 @@ if ! flock -n 9; then
     echo "[$(date -Iseconds)] another upgrade-watcher run is in progress; skipping tick" >> "$WATCHER_LOG"
     exit 0
 fi
+
+# ============================================
+# (A) Version check — runs every tick
+# ============================================
+# Reads local + remote (origin/main) version info from the host's git
+# checkout (the watcher has direct access; the streamlit-ui container
+# does not have git installed). Writes a single JSON blob the page can
+# read via the shared ./data mount.
+write_version_file() {
+    local installed_v="" installed_h="" installed_d="" available_v="" available_h="" available_d="" fetched_at=""
+
+    cd "$ADMINLM_HOME" 2>/dev/null || {
+        echo "{\"installed_version\":null,\"installed_head\":null,\"available_version\":null,\"available_head\":null,\"fetched_at\":\"$(date -Iseconds)\",\"error\":\"adminlm home not found\"}" > "$VERSION_FILE" 2>/dev/null
+        chmod 644 "$VERSION_FILE" 2>/dev/null || true
+        return 0
+    }
+
+    installed_v="$(cat VERSION 2>/dev/null | tr -d '\r\n' || true)"
+    installed_h="$(git rev-parse --short HEAD 2>/dev/null || true)"
+    installed_d="$(git log -1 --format=%cd --date=short 2>/dev/null || true)"
+
+    # Best-effort fetch — never abort the watcher tick on offline.
+    git fetch origin main --quiet 2>/dev/null || true
+
+    available_v="$(git show origin/main:VERSION 2>/dev/null | tr -d '\r\n' || true)"
+    available_h="$(git rev-parse --short origin/main 2>/dev/null || true)"
+    available_d="$(git log -1 --format=%cd --date=short origin/main 2>/dev/null || true)"
+
+    fetched_at="$(date -Iseconds)"
+
+    # JSON-escape any embedded " or \ in values (basic; VERSIONs are
+    # semver so this is mostly belt-and-braces).
+    json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+    cat > "$VERSION_FILE" <<EOF
+{"installed_version":"$(json_escape "$installed_v")","installed_head":"$(json_escape "$installed_h")","installed_date":"$(json_escape "$installed_d")","available_version":"$(json_escape "$available_v")","available_head":"$(json_escape "$available_h")","available_date":"$(json_escape "$available_d")","fetched_at":"$fetched_at"}
+EOF
+    chmod 644 "$VERSION_FILE" 2>/dev/null || true
+}
+write_version_file
+
+# ============================================
+# (B) Upgrade trigger — only when requested
+# ============================================
 
 # Already running? Read status and skip — do NOT start a second upgrade.
 if [ -f "$STATUS_FILE" ]; then
@@ -91,6 +142,9 @@ chmod 644 "$STATUS_FILE" 2>/dev/null || true
     fi
 ) >> "$LOG_FILE" 2>&1
 HELPER_RC=$?
+
+# Re-read version so the post-upgrade state reflects the new HEAD.
+write_version_file
 
 FINISHED_AT="$(date -Iseconds)"
 NEW_VERSION=""

@@ -25,9 +25,7 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import streamlit as st
@@ -60,75 +58,41 @@ st.caption(
     "an upgrade typically starts within 30–60 seconds of clicking the button."
 )
 
-# Paths inside the streamlit-ui container. The AdminLM source lives at
-# /home/adminlm (compose mount). The shared data dir is the bridge to the
-# host's upgrade-watcher.sh.
-ADMINLM_HOME = Path(os.environ.get("ADMINLM_HOME", "/home/adminlm"))
-DATA_DIR = ADMINLM_HOME / "streamlit-ui-stack" / "data"
+# Paths inside the streamlit-ui container. The streamlit-ui-stack compose
+# mount maps ./streamlit-ui-stack/data (host) -> /data/streamlit-ui (container,
+# read-write). That's where the host-side upgrade-watcher.sh writes
+# version.json + upgrade-status.json + upgrade.log. We never invoke git from
+# inside this container (no git binary); all git work happens on the host.
+# Override ADMINLM_DATA_DIR if the mount path differs.
+DATA_DIR = Path(os.environ.get("ADMINLM_DATA_DIR", "/data/streamlit-ui"))
 REQUEST_FLAG = DATA_DIR / "upgrade-requested"
 STATUS_FILE = DATA_DIR / "upgrade-status.json"
+VERSION_FILE = DATA_DIR / "version.json"
 LOG_FILE = DATA_DIR / "upgrade.log"
 
 
 # Version helpers ---------------------------------------------------------
 
-def _run_git(*args: str, cwd: Path | None = None) -> str:
-    """Run a git command and return stdout, or '' on any error.
+def _read_json(path: Path) -> dict:
+    """Return parsed JSON, or {} on missing/unreadable file.
 
-    Streamlit should never raise out of this helper; a missing repo, a
-    failed fetch, or an unreadable ref all collapse to "".
+    Never raises. A missing version file is normal for the first ~60s after
+    a fresh install (before the watcher's first cron tick) — the page must
+    still render something meaningful.
     """
+    if not path.exists():
+        return {}
     try:
-        result = subprocess.run(
-            ("git",) + args,
-            cwd=str(cwd or ADMINLM_HOME),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-    except Exception:
-        pass
-    return ""
-
-
-@st.cache_data(ttl=300)
-def _versions() -> tuple[str, str, str, str, str, str]:
-    """Return (installed_version, installed_head, installed_date,
-    available_version, available_head, available_date).
-
-    Cached 5 minutes so opening the page is fast. A Refresh button below
-    invalidates the cache.
-    """
-    installed_version = ""
-    version_path = ADMINLM_HOME / "VERSION"
-    if version_path.exists():
-        installed_version = version_path.read_text(encoding="utf-8", errors="replace").strip()
-
-    installed_head = _run_git("rev-parse", "--short", "HEAD")
-    installed_date = _run_git("log", "-1", "--format=%cd", "--date=short")
-
-    # Best-effort fetch. Never crash the page if offline.
-    _run_git("fetch", "origin", "main")
-
-    available_version = _run_git("show", "origin/main:VERSION")
-    available_head = _run_git("rev-parse", "--short", "origin/main")
-    available_date = _run_git("log", "-1", "--format=%cd", "--date=short", "origin/main")
-
-    return installed_version, installed_head, installed_date, available_version, available_head, available_date
-
-
-def _read_status() -> dict:
-    if not STATUS_FILE.exists():
-        return {"state": "idle", "started_at": None, "finished_at": None,
-                "exit_code": None, "version": None, "requested_version": None}
-    try:
-        raw = STATUS_FILE.read_text(encoding="utf-8", errors="replace").strip()
-        return json.loads(raw) if raw else {"state": "idle"}
+        raw = path.read_text(encoding="utf-8", errors="replace").strip()
+        return json.loads(raw) if raw else {}
     except (json.JSONDecodeError, OSError):
-        return {"state": "idle", "error": "status file unreadable"}
+        return {}
+
+
+def _fmt(value, fallback: str = "(unknown)") -> str:
+    if value is None or value == "":
+        return fallback
+    return str(value)
 
 
 def _read_log_tail(max_bytes: int = 16_000) -> str:
@@ -150,36 +114,51 @@ def _read_log_tail(max_bytes: int = 16_000) -> str:
 
 section_header("Version status")
 
-installed_version, installed_head, installed_date, available_version, available_head, available_date = _versions()
+# Read what the host-side upgrade-watcher.sh wrote on its last cron tick.
+# version.json is refreshed once per minute (whether or not an upgrade is
+# requested), so we never run git from inside the streamlit container.
+version_info = _read_json(VERSION_FILE)
+
+installed_version = version_info.get("installed_version") or ""
+installed_head = version_info.get("installed_head") or ""
+installed_date = version_info.get("installed_date") or ""
+available_version = version_info.get("available_version") or ""
+available_head = version_info.get("available_head") or ""
+available_date = version_info.get("available_date") or ""
+fetched_at = version_info.get("fetched_at") or ""
+version_error = version_info.get("error") or ""
 
 col_v1, col_v2, col_refresh = st.columns([3, 3, 1])
 with col_v1:
     st.markdown("**Installed**")
     st.code(
-        f"VERSION : {installed_version or '(unknown)'}\n"
-        f"HEAD    : {installed_head or '(unknown)'}\n"
-        f"Date    : {installed_date or '(unknown)'}",
+        f"VERSION : {_fmt(installed_version)}\n"
+        f"HEAD    : {_fmt(installed_head)}\n"
+        f"Date    : {_fmt(installed_date)}",
         language="text",
     )
 with col_v2:
     st.markdown("**Available (origin/main)**")
     st.code(
-        f"VERSION : {available_version or '(unable to fetch)'}\n"
-        f"HEAD    : {available_head or '(unknown)'}\n"
-        f"Date    : {available_date or '(unknown)'}",
+        f"VERSION : {_fmt(available_version, '(unable to fetch)')}\n"
+        f"HEAD    : {_fmt(available_head)}\n"
+        f"Date    : {_fmt(available_date)}",
         language="text",
     )
 with col_refresh:
-    if st.button("Refresh", key="refresh_versions", help="Re-check origin/main"):
-        st.cache_data.clear()
+    if fetched_at:
+        st.caption(f"Last fetch:\n{fetched_at}")
+    if st.button("Refresh", key="refresh_versions", help="Re-check on next watcher tick (≤60s)"):
+        st.info("Refresh requested. The watcher ticks once per minute; wait ≤60s then refresh this page.")
+        time.sleep(2)
         st.rerun()
 
-status = _read_status()
+status = _read_json(STATUS_FILE)
 state = status.get("state", "idle")
 
 # Banner — what's the upgrade story right now?
 if state == "running":
-    st.info(f"⏳ Upgrade in progress (started {status.get('started_at', '?')}). The host watcher runs every minute.")
+    st.info(f"⏳ Upgrade in progress (started {status.get('started_at', '?')}). The host watcher is running.")
 elif state == "done":
     finished = status.get("finished_at") or "(unknown time)"
     ver = status.get("version") or "(unknown version)"
@@ -189,15 +168,22 @@ elif state == "failed":
     rc = status.get("exit_code")
     st.error(f"❌ Upgrade failed at {finished} (exit {rc}). See the log below for details.")
 else:
-    if installed_version and available_version and installed_version == available_version and installed_head == available_head:
+    # Idle — derive the banner from version.json (no git in container).
+    if version_error:
+        st.error(f"❌ Version check failed: {version_error}")
+    elif not fetched_at:
+        st.info("ℹ️ Waiting for the host watcher to populate version.json (≤60s after install).")
+    elif installed_version and available_version and installed_version == available_version and installed_head == available_head:
         st.success(f"✅ Up to date (VERSION {installed_version}).")
-    elif not available_version or available_head == "":
-        st.warning("⚠️ Could not reach origin/main. Check network connectivity on the host.")
-    elif installed_head == available_head:
+    elif installed_head == available_head and installed_head:
         st.info(f"ℹ️ Installed matches origin/main (VERSION {installed_version}).")
+    elif not available_version or not available_head:
+        st.warning("⚠️ Could not reach origin/main. Check network connectivity on the host.")
     else:
-        st.warning(f"⚠️ Update available: VERSION {installed_version or '(unknown)'} → {available_version or '(unknown)'}, "
-                   f"HEAD {installed_head or '(unknown)'} → {available_head or '(unknown)'}.")
+        st.warning(
+            f"⚠️ Update available: VERSION {installed_version or '(unknown)'} → {available_version or '(unknown)'}, "
+            f"HEAD {installed_head or '(unknown)'} → {available_head or '(unknown)'}."
+        )
 
 section_header("Apply upgrade")
 
@@ -235,6 +221,7 @@ with col_a:
         ):
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             target_version = available_version or installed_version or ""
+            from datetime import datetime, timezone
             payload = {
                 "requested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "requested_by": st.session_state.get("user", "unknown"),
