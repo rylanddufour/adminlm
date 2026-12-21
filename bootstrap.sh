@@ -2833,17 +2833,58 @@ EOF
     admin_pw=$(openssl rand -base64 24 | tr -d '=+/' | cut -c1-24)
     admin_org="adminlm"
 
-    local bootstrap_resp
-    bootstrap_resp=$(curl -sS -o /tmp/infisical-bootstrap.json -w '%{http_code}' \
-        --max-time 30 \
-        -H 'Content-Type: application/json' \
-        -X POST "http://127.0.0.1:8090/api/v1/admin/bootstrap" \
-        -d "{\"email\":\"${admin_email}\",\"password\":\"${admin_pw}\",\"organization\":\"${admin_org}\"}" \
-        2>/dev/null || echo "000")
+    # Retry loop on transient errors. The /api/status health probe (60s wait
+    # above) only confirms the HTTP listener is up — not that the
+    # /api/v1/admin/bootstrap handler has finished wiring up. On slow first
+    # boots the bootstrap endpoint can return 5xx / 000 (timeout) / 429
+    # transiently even after /api/status is 200. Without retries, a single
+    # 5xx here silently no-ops the rest of the function and leaves the
+    # streamlit-ui container unable to deploy (its :? interpolation
+    # requires the operator env this function writes). Hard cap: 8 attempts
+    # with 5/10/15/.../40s backoff (~155s total) — well under the
+    # /api/status timeout window, long enough to absorb slow migrations.
+    local bootstrap_resp="" attempt=0
+    local max_attempts=8
+    while [ $attempt -lt $max_attempts ]; do
+        attempt=$((attempt + 1))
+        bootstrap_resp=$(curl -sS -o /tmp/infisical-bootstrap.json -w '%{http_code}' \
+            --max-time 30 \
+            -H 'Content-Type: application/json' \
+            -X POST "http://127.0.0.1:8090/api/v1/admin/bootstrap" \
+            -d "{\"email\":\"${admin_email}\",\"password\":\"${admin_pw}\",\"organization\":\"${admin_org}\"}" \
+            2>/dev/null || echo "000")
+
+        if [ "$bootstrap_resp" = "200" ]; then
+            break
+        fi
+
+        # 400 with "already bootstrapped" body: permanent, do not retry.
+        # This branch catches the re-run case where the DB is seeded but
+        # the operator env was lost (e.g. someone wiped ~/.hermes/secrets/).
+        # Without the operator env we can't recover the identity/org locally
+        # (the bootstrap password is randomly generated each run and never
+        # persisted), so the function exits with a clear recovery hint —
+        # manual intervention required.
+        if [ "$bootstrap_resp" = "400" ] && grep -qiE 'already.*bootstrapped|instance.*bootstrapped' /tmp/infisical-bootstrap.json 2>/dev/null; then
+            log_warn "Infisical bootstrap: HTTP 400 — instance already bootstrapped, but operator env is missing"
+            log_warn "  Body: $(head -c 400 /tmp/infisical-bootstrap.json 2>/dev/null)"
+            log_warn "  Recovery: wipe the infisical-postgres volume and rerun bootstrap,"
+            log_warn "  OR seed ~/.hermes/secrets/infisical-operator.env manually from an existing identity."
+            return 0
+        fi
+
+        # Anything else (5xx / 000 timeout / 429): transient, retry with backoff.
+        if [ $attempt -lt $max_attempts ]; then
+            log_info "Infisical bootstrap: HTTP $bootstrap_resp (attempt $attempt/$max_attempts); retrying in $((attempt * 5))s..."
+            sleep $((attempt * 5))
+        fi
+    done
 
     if [ "$bootstrap_resp" != "200" ]; then
-        log_warn "Infisical bootstrap: HTTP $bootstrap_resp — first boot may already be done or API shape differs"
+        log_warn "Infisical bootstrap: HTTP $bootstrap_resp after $max_attempts attempts — operator env will NOT be written"
         log_warn "  Body: $(head -c 400 /tmp/infisical-bootstrap.json 2>/dev/null)"
+        log_warn "  Symptom: streamlit-ui container will fail to start (its :? interpolation requires the operator token this function writes)."
+        log_warn "  Fix: rerun bootstrap.sh — the retry loop above is supposed to absorb transient failures, but if it didn't, this is a deeper API issue."
         return 0
     fi
 
