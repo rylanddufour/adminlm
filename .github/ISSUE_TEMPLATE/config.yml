@@ -1,0 +1,15 @@
+# Issue template chooser — shown when a collaborator clicks "New issue".
+# Directs to the bug template by default; the feature-request template is
+# added in a follow-up once the bug template is in use.
+
+blank_issues_enabled: false
+contact_links:
+  - name: AdminLM BACKLOG.md
+    url: https://github.com/rylanddufour/adminlm/blob/main/BACKLOG.md
+    about: Search BACKLOG.md first — most known issues and planned work live there.
+  - name: AdminLM documentation
+    url: https://github.com/rylanddufour/adminlm/tree/main/docs
+    about: Read the AdminLM docs — most "bugs" are config issues covered there.
+  - name: AdminLM release notes
+    url: https://github.com/rylanddufour/adminlm/releases
+    about: Check the most recent release notes for known issues and upgrade steps.
