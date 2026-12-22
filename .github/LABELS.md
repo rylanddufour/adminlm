@@ -1,29 +1,33 @@
 # AdminLM GitHub Labels
 
-Apply these labels on the repo via **Settings → Labels → New label** (or use
-the `gh label create` command once `gh` auth is available). The bug-report
-template references `bug` and `status: needs-triage`; the rest are conventions
-the team applies during triage.
+Labels applied on `rylanddufour/adminlm` as of 2026-12-17. Created via the
+GitHub REST API; verified by listing the repo's labels. Use these to filter
+and triage issues by priority, component, and state.
 
-## Type
+## Type (GitHub defaults — already on the repo)
 
-| Label | Color | Description |
+| Label | Color | Use for |
 |---|---|---|
-| `bug` | `#d73a4a` | Defect in code, config, or behavior |
-| `feature` | `#a2eeef` | New capability |
-| `enhancement` | `#84b6eb` | Improvement to existing capability |
-| `docs` | `#0075ca` | Documentation-only change |
-| `chore` | `#cfd3d7` | Tooling, deps, refactor with no behavior change |
+| `bug` | red | Defect in code, config, or behavior |
+| `enhancement` | light blue | New capability or request |
+| `documentation` | blue | Docs-only change |
+| `duplicate` | gray | Closes a duplicate issue |
+| `invalid` | yellow | Doesn't seem right |
+| `question` | purple | Needs clarification |
+| `wontfix` | white | Will not be worked on |
 
-## Priority
+The bug-report template auto-applies `bug` on creation; reviewers add the
+rest during triage.
 
-| Label | Color | Description |
+## Priority (custom)
+
+| Label | Color | Use for |
 |---|---|---|
 | `priority: high` | `#b60205` | Blocks a customer or operator |
 | `priority: medium` | `#d93f0b` | Should fix soon |
 | `priority: low` | `#0e8a16` | Nice to have |
 
-## Area
+## Area (custom)
 
 | Label | Description |
 |---|---|
@@ -39,26 +43,17 @@ the team applies during triage.
 | `area: docs` | `docs/` folder |
 | `area: ci` | CI / GitHub Actions |
 
-## Status
+## Status (custom)
 
-| Label | Description |
-|---|---|
-| `status: needs-triage` | Just filed, not yet reviewed |
-| `status: in-progress` | Active work — branch linked |
-| `status: blocked` | Waiting on something — comment what's needed |
-| `status: ready-for-review` | PR open, awaiting review |
+| Label | Color | Use for |
+|---|---|---|
+| `status: needs-triage` | `#ededed` | Just filed, not yet reviewed |
+| `status: in-progress` | `#fef2c0` | Active work — branch linked |
+| `status: blocked` | `#b60205` | Waiting on something — comment why |
+| `status: ready-for-review` | `#0e8a16` | PR open, awaiting review |
 
-## Origin
+## Cross-references
 
-| Label | Description |
-|---|---|
-| `customer-disclosed` | Surfaced from a customer install — internal label, do not use as intake channel |
-
-## Notes
-
-- **Issue → BACKLOG row linkage** lives in the issue body, not a label. Use
-  `BACKLOG row (if any): #NNN` from the bug template as the canonical pointer.
-- **BACKLOG row → issue linkage** lives in the BACKLOG.md row — add
-  `**GitHub:** #NN` to the row's "Related:" section when an issue exists.
-- **`good first issue`** label can be added later when the project is open to
-  outside contributors; not enabled today.
+- **Issue → BACKLOG row:** in the bug-report body, `BACKLOG row (if any): #NNN`
+- **BACKLOG row → issue:** in the row's Related section, `GitHub: #NN`
+- **PR auto-close:** `Fixes #NN` in a commit/PR body closes the issue on merge
