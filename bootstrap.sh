@@ -750,6 +750,110 @@ substitute_host_ip() {
 }
 
 # ============================================
+# Substitute host-specific values in the Streamlit Quicklinks
+# ============================================
+# Streamlit Quicklinks (settings.py OPEN_HERMES_URL / OPEN_GRAFANA_URL /
+# OPEN_KB_URL / OPEN_INVENTORY_URL + the same defaults rendered as
+# EDITABLE_FIELDS for the Settings page + the example help text in
+# pages/1_Settings.py) ship hard-coded to http://192.168.0.220:<port>.
+# On any host that's not .220 every Quicklink 404s when the operator
+# clicks through from the Home page. Fix: same mechanism as
+# substitute_host_ip() above — detect the host's external IP at install
+# time and sed-replace 192.168.0.220 with the actual host IP. Idempotent
+# — safe on re-run (sentinel comment at top of each touched file
+# skips the substitution when already done). Mirrors the BACKLOG #87
+# pattern that was applied to config/prometheus.yml.
+
+substitute_streamlit_quicklinks() {
+    local infra_dir="${INFRA_DIR:?INFRA_DIR not set — main() must clone repo first}"
+    local streamlit_app_dir="$infra_dir/streamlit-ui-stack/streamlit-app"
+
+    if [ ! -d "$streamlit_app_dir" ]; then
+        log_warn "streamlit-ui-stack/streamlit-app not found at $streamlit_app_dir; skipping Quicklinks substitution"
+        return 0
+    fi
+
+    # The Streamlit Quicklinks live in three files. settings.py holds the
+    # _env_or() defaults (the four OPEN_* URLs the Settings page reads
+    # first) AND the EDITABLE_FIELDS list (which re-declares three of
+    # those same defaults as form-field "default" values + help text).
+    # pages/1_Settings.py has a single example in the form's intro
+    # caption. db.py has one example in a Python docstring comment.
+    # All three must be substituted so AC4 (no 192.168.0.220 in shipped
+    # streamlit-ui-stack/streamlit-app/) passes.
+    local -a files=(
+        "$streamlit_app_dir/settings.py"
+        "$streamlit_app_dir/pages/1_Settings.py"
+        "$streamlit_app_dir/db.py"
+    )
+
+    # Detect the host's primary external IP. Mirrors substitute_host_ip():
+    # use the default route's src (the IP a remote service would dial),
+    # fall back to hostname -I if `ip route get` is unavailable.
+    local host_ip
+    host_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '/src/ {print $7; exit}')"
+    if [ -z "$host_ip" ]; then
+        host_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    fi
+    if [ -z "$host_ip" ]; then
+        log_warn "Could not detect host external IP; Streamlit Quicklinks will keep the canonical .220 address and every Quicklink will 404 on this host until fixed manually"
+        return 0
+    fi
+
+    local sentinel="# host-substituted: $host_ip"
+    local total_subs=0
+    local file_count=0
+
+    for f in "${files[@]}"; do
+        if [ ! -f "$f" ]; then
+            log_warn "Streamlit Quicklinks file not found: $f; skipping"
+            continue
+        fi
+
+        # Idempotency check: a `# host-substituted: <ip>` line written
+        # at the top of the file after a successful substitution. On
+        # re-run we detect it and skip this file (no double-substitution,
+        # no leftover 192.168.0.220 in the diff). Sentinel lives in a
+        # Python comment so it never affects the running app.
+        if grep -q "^# host-substituted:" "$f"; then
+            local existing_ip
+            existing_ip="$(grep '^# host-substituted:' "$f" | head -1 | awk '{print $3}')"
+            log_info "$(basename "$f") already host-substituted (host=$existing_ip); skipping"
+            continue
+        fi
+
+        # Count current 192.168.0.220 occurrences (the substitute_host_ip()
+        # pattern: log the work even when zero).
+        local count
+        count="$(grep -c '192.168.0.220' "$f" || true)"
+        if [ "$count" = "0" ]; then
+            # No substitution needed, but still write the sentinel so
+            # future re-runs skip cleanly without re-scanning.
+            sed -i "1i $sentinel" "$f"
+            log_info "No 192.168.0.220 references in $(basename "$f"); sentinel written (host_ip=$host_ip)"
+            continue
+        fi
+
+        # sed -i handles every 192.168.0.220 occurrence atomically in
+        # this file — including both URL-literal defaults (4 sites in
+        # settings.py + 3 in EDITABLE_FIELDS), the help text example
+        # (1 site in pages/1_Settings.py), and the docstring comment
+        # (1 site in db.py).
+        sed -i "s|192.168.0.220|${host_ip}|g" "$f"
+
+        # Sentinel at the top so re-runs skip.
+        sed -i "1i $sentinel" "$f"
+
+        total_subs=$((total_subs + count))
+        file_count=$((file_count + 1))
+    done
+
+    if [ "$total_subs" -gt 0 ]; then
+        log_success "Substituted $total_subs 192.168.0.220 references across $file_count Streamlit Quicklinks file(s) → ${host_ip}"
+    fi
+}
+
+# ============================================
 # Configure Hermes with API Key
 # ============================================
 
@@ -4444,6 +4548,14 @@ main() {
     # compose up that reads the file (Prometheus is bind-mounted from
     # $INFRA_DIR/config/prometheus.yml).
     substitute_host_ip
+
+    # Substitute the host IP into the Streamlit Quicklinks config
+    # (BACKLOG #90 / GH #60). Mirrors the BACKLOG #87 substitute_host_ip()
+    # above but for streamlit-ui-stack/streamlit-app/{settings.py,
+    # pages/1_Settings.py, db.py}. Must run BEFORE auto_deploy_stack
+    # because streamlit-ui's bind-mounted ./streamlit-app is read at
+    # container-start time — substitution must already be on disk.
+    substitute_streamlit_quicklinks
 
     configure_hermes_api
     provision_api_server_key
