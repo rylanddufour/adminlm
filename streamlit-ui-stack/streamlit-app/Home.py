@@ -40,7 +40,7 @@ settings = load_settings()
 
 # ---- Sidebar ----
 # ---- Header ----
-cyberpunk_title(f"AdminLM v1.0 — Customer {settings.customer_name}", "home")
+cyberpunk_title(f"AdminLM v1.0 — {settings.customer_name}", "home")
 st.caption(
     "Private deployment dashboard. Backends below run on the AdminLM host. "
     "Pages (Settings, Run Playbook, Agent Chat, etc.) are in the sidebar. "
