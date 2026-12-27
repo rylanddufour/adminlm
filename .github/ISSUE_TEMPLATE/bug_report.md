@@ -42,6 +42,11 @@ assignees: []
   - [ ] `docs/` (documentation only)
   - [ ] other:
 - Reproduction frequency (always / intermittent / once):
+- Severity — pick one:
+  - [ ] **Blocker** — customer cannot use AdminLM; install/upgrade broken; data loss
+  - [ ] **Major** — feature broken; workaround exists; affects most installs
+  - [ ] **Minor** — edge case; cosmetic; affects small subset
+  - [ ] **Cosmetic** — typo / wording / docs
 
 ## Error Output
 
@@ -53,6 +58,21 @@ assignees: []
 ## Workaround
 
 <!-- If you found one, describe it. If none, write "None." -->
+
+## Acceptance Criteria
+
+<!-- What proves the bug is fixed. 3-5 testable bullets. Engineer uses these to know when they're done. -->
+<!-- Reference: the 9-step verification checklist in the `e2e-vm-deployment-testing` skill is the gold standard for end-to-end checks. -->
+
+1.
+2.
+3.
+4.
+
+## Proposed Fix (optional)
+
+<!-- If you have a sense of the fix, sketch it here. Otherwise leave blank and the engineer will propose one. -->
+<!-- For multi-option fixes, list "Approach A" / "Approach B" with trade-offs — Ryland picks one at sign-off. -->
 
 ## Related
 
