@@ -94,7 +94,10 @@ instance) — Ryland's turn.
 
 ## Step 4 — Document
 
-**Mark the BACKLOG row RESOLVED.**
+**Two-tier documentation update: BACKLOG.md (internal record) + Vault
+(customer/operator-facing docs).** Decide both for every resolved change.
+
+### Step 4a — Mark the BACKLOG row RESOLVED
 
 - Workflow owner (not engineer) edits `BACKLOG.md`.
 - Format: `[RESOLVED YYYY-MM-DD — commit SHA](commit-url)` linking to
@@ -102,6 +105,50 @@ instance) — Ryland's turn.
 - Add `GitHub: #NN` to the row's Related section.
 - Don't update BACKLOG.md silently — the change should land as a
   committed edit so the row's history is traceable.
+
+### Step 4b — Decide if Vault documentation is needed
+
+The **Vault** is `onedrive:obsidian_vaults/agent vault/adminlm_Docs_Diagrams/`
+— the customer and operator-facing docs surface (architecture
+writeups, how-to guides, support references). It mirrors `notes/` +
+`docs/` from the repo via `rclone copyto` (sync hooks in
+`scripts/adminlm-backup.sh`; see BACKLOG #6). The CHANGELOG is a
+quick-glance change log; the Vault is the durable reference a customer
+or a support engineer reads when they need to **understand or operate**
+the change.
+
+**Decision tree — answer in order, first YES wins:**
+
+| # | Question | If YES → | If NO → |
+|---|---|---|---|
+| 1 | Does the change alter how the platform works (new behavior, new architecture, new config surface, new install/upgrade step)? | Continue to Q2 | Skip Vault — internal-only change |
+| 2 | Is the change visible to the customer as a daily-use "how to" — a new feature, a new operator workflow, a new recovery path, a new thing they need to click through? | **Customer how-to** in `docs/<feature>.md` (e.g. `admin-recovery.md`, `v2_secrets.md`) | Continue to Q3 |
+| 3 | Is the change an architecture-level decision — new service, new data flow, new integration pattern, infra/topology change? | **Architecture doc** in `research/<YYYY-MM-DD>-<topic>.md` (e.g. `2026-08-02-automation-stack-architecture.md`) | Continue to Q4 |
+| 4 | Is the change a config knob / pattern the operator will need during install, upgrade, or support? | **Support / reference doc** in `docs/<topic>.md` (e.g. `multi-host-monitoring.md`, `VM-ADDRESSING-AND-CPU-INCIDENT.md`) | Skip Vault |
+
+**Who authors Vault content:** workflow owner or coordinator
+profile — NOT the engineer bot. Engineer handles code; the Vault is
+docs, and the workflow-owner/coordinator handles the doc authoring +
+operator sign-off (if needed). The Vault doc lands as part of the
+**same BACKLOG row's resolution** — the row stays open until the Vault
+entry (if any) is committed + mirrored.
+
+**Worked examples:**
+
+| BACKLOG row | Decision tree answer | Vault artifact |
+|---|---|---|
+| #89 — drop "Customer" literal from Streamlit Home heading | Q1 = NO (cosmetic wording only) | **None.** BACKLOG + CHANGELOG suffice. |
+| #80 — document `scripts/reset_streamlit_admin.sh` | Q1 = YES, Q2 = YES | `docs/admin-recovery.md` |
+| #94 — Infisical customer secret store | Q1 = YES, Q2 = YES, Q3 = YES, Q4 = YES | `research/<date>-infisical-architecture.md` + `docs/v2_secrets.md` + `SECURITY.md` rewrite + `ARCHITECTURE.md` new section |
+| #35 — multi-host observability | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES | `docs/multi-host-monitoring.md` |
+| #87 — `prometheus.yml` hardcoded-IP fix | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES (operator hit it on install) | Internal-only fix; the support angle is captured in the #100 structural-fix row, not #87 itself |
+
+**Tracking the Vault entry in the repo:** since the Vault lives in
+OneDrive (not git), add a one-line cross-ref to the resolved BACKLOG
+row's Related section pointing at the Vault path
+(`onedrive:obsidian_vaults/agent vault/adminlm_Docs_Diagrams/<file>.md`).
+That way the repo's BACKLOG.md stays the single index of "what shipped
++ where the customer-facing doc lives."
 
 ---
 
@@ -144,7 +191,7 @@ Updates from the v1 draft Ryland printed 2026-12-22:
 | 1 | Templates (bug + feature), Severity/AC/Proposed Fix sections, engineer-bot filing rule, label convention |
 | 2 | Kanban dispatch (gateway-embedded) + branch naming + `Fixes #NN` + 60-iter budget + manual-handoff fallback |
 | 3 | **3 testing options (A/B/C), branch-vs-main patterns, authoritative skill reference** |
-| 4 | Workflow-owner-not-engineer rule, exact RESOLVED format, GitHub cross-ref |
+| 4 | Workflow-owner-not-engineer rule, exact RESOLVED format, GitHub cross-ref, **Vault docs decision tree (4b)** |
 | 5 | "re-run bootstrap.sh" caveat for bootstrap-time fixes |
 | 6 | Label transitions, manual-close pattern for direct-merge fixes |
 
