@@ -68,14 +68,14 @@ class Settings:
         Prometheus and Grafana declare their own readiness endpoints.
         """
         return [
-            ("Hermes Dashboard", self.hermes_url, "/health"),
-            ("KB MCP", self.kb_url, "/health"),
-            ("Inventory MCP", self.inventory_url, "/health"),
-            ("Loki", self.loki_url, "/health"),
-            ("Prometheus", self.prometheus_url, "/-/ready"),
-            ("Grafana", self.grafana_url, "/api/health"),
-            ("Ansible Runner", self.ansible_runner_url, "/health"),
-            ("Infisical", self.infisical_url, "/api/status"),
+            ("AI Agent Service", self.hermes_url, "/health"),
+            ("Knowledge Base Service", self.kb_url, "/health"),
+            ("Inventory Service", self.inventory_url, "/health"),
+            ("Logging Service", self.loki_url, "/health"),
+            ("Metric Service", self.prometheus_url, "/-/ready"),
+            ("Dashboard Service", self.grafana_url, "/api/health"),
+            ("Config Mgmt Service", self.ansible_runner_url, "/health"),
+            ("Secrets Vault Service", self.infisical_url, "/api/status"),
         ]
 
     @property
