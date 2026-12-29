@@ -68,14 +68,14 @@ class Settings:
         Prometheus and Grafana declare their own readiness endpoints.
         """
         return [
-            ("Hermes Dashboard", self.hermes_url, "/health"),
-            ("KB MCP", self.kb_url, "/health"),
-            ("Inventory MCP", self.inventory_url, "/health"),
-            ("Loki", self.loki_url, "/health"),
-            ("Prometheus", self.prometheus_url, "/-/ready"),
-            ("Grafana", self.grafana_url, "/api/health"),
-            ("Ansible Runner", self.ansible_runner_url, "/health"),
-            ("Infisical", self.infisical_url, "/api/status"),
+            ("AI Agent Service", self.hermes_url, "/health"),
+            ("Knowledge Base Service", self.kb_url, "/health"),
+            ("Inventory Service", self.inventory_url, "/health"),
+            ("Logging Service", self.loki_url, "/health"),
+            ("Metric Service", self.prometheus_url, "/-/ready"),
+            ("Dashboard Service", self.grafana_url, "/api/health"),
+            ("Config Mgmt Service", self.ansible_runner_url, "/health"),
+            ("Secrets Vault Service", self.infisical_url, "/api/status"),
         ]
 
     @property
@@ -85,10 +85,10 @@ class Settings:
         Uses the Quick Links group (browser-facing, host IP).
         """
         return [
-            ("Open Hermes Dashboard", self.open_hermes_url),
-            ("Open Grafana", self.open_grafana_url),
-            ("Open KB MCP", self.open_kb_url),
-            ("Open Inventory MCP", self.open_inventory_url),
+            ("Open AI Agent Service", self.open_hermes_url),
+            ("Open Dashboard Service", self.open_grafana_url),
+            ("Open Knowledge Base Service", self.open_kb_url),
+            ("Open Inventory Service", self.open_inventory_url),
         ]
 
 
@@ -231,7 +231,7 @@ EDITABLE_FIELDS: list[dict] = [
     {
         "key": "OPEN_HERMES_URL",
         "group": "Quick Links",
-        "label": "Hermes Dashboard (browser)",
+        "label": "AI Agent Service (browser)",
         "default": "http://192.168.0.220:9119",
         "help": "URL the operator clicks from the Home page. "
                 "Should be the host IP (or external DNS) so the "
@@ -240,16 +240,16 @@ EDITABLE_FIELDS: list[dict] = [
     {
         "key": "OPEN_GRAFANA_URL",
         "group": "Quick Links",
-        "label": "Grafana (browser)",
+        "label": "Dashboard Service (browser)",
         "default": "http://192.168.0.220:3000",
-        "help": "Browser-facing Grafana URL. Example: http://192.168.0.220:3000.",
+        "help": "Browser-facing Dashboard Service URL. Example: http://192.168.0.220:3000.",
     },
     {
         "key": "OPEN_KB_URL",
         "group": "Quick Links",
-        "label": "KB MCP (browser)",
+        "label": "Knowledge Base Service (browser)",
         "default": "http://192.168.0.220:8002",
-        "help": "Browser-facing KB MCP URL. Example: http://192.168.0.220:8002.",
+        "help": "Browser-facing Knowledge Base Service URL. Example: http://192.168.0.220:8002.",
     },
     # --- Identity ---
     {

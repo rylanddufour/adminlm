@@ -58,7 +58,7 @@
       "targets": [
         {
           "expr": "max by (instance) (probe_success{job=\"blackbox\",instance=\"http://localhost:12345/-/ready\"})",
-          "legendFormat": "Alloy",
+          "legendFormat": "Telemetry Service",
           "refId": "A"
         }
       ],
@@ -103,7 +103,7 @@
       "targets": [
         {
           "expr": "max by (instance) (probe_success{job=\"blackbox\",instance=\"http://localhost:3000/api/health\"})",
-          "legendFormat": "Grafana",
+          "legendFormat": "Dashboard Service",
           "refId": "A"
         }
       ],
@@ -148,7 +148,7 @@
       "targets": [
         {
           "expr": "max by (instance) (probe_success{job=\"blackbox\",instance=\"http://localhost:3100/ready\"})",
-          "legendFormat": "Loki",
+          "legendFormat": "Logging Service",
           "refId": "A"
         }
       ],
@@ -193,7 +193,7 @@
       "targets": [
         {
           "expr": "max by (instance) (probe_success{job=\"blackbox\",instance=\"http://localhost:9090/-/ready\"})",
-          "legendFormat": "Prom",
+          "legendFormat": "Metric Service",
           "refId": "A"
         }
       ],
@@ -238,7 +238,7 @@
       "targets": [
         {
           "expr": "max by (instance) (up{job=\"blackbox_exporter\"})",
-          "legendFormat": "Blackbox",
+          "legendFormat": "Endpoint Monitor",
           "refId": "A"
         }
       ],
@@ -283,7 +283,7 @@
       "targets": [
         {
           "expr": "max by (instance) (probe_success{job=\"blackbox\",instance=\"http://localhost:80/_stcore/health\"})",
-          "legendFormat": "Streamlit",
+          "legendFormat": "AdminLM Dashboard",
           "refId": "A"
         }
       ],
@@ -329,7 +329,7 @@
         {
           "expr": "max by (job, instance) (probe_success{job=\"blackbox_login\"})",
           "refId": "A",
-          "legendFormat": "Hermes"
+          "legendFormat": "AI Agent Service"
         }
       ],
       "fieldConfig": {
@@ -380,7 +380,7 @@
         {
           "expr": "max by (job, instance) (probe_success{instance=\"http://localhost:8001/\"})",
           "refId": "A",
-          "legendFormat": "Inventory MCP"
+          "legendFormat": "Inventory Service"
         }
       ],
       "fieldConfig": {
@@ -431,7 +431,7 @@
         {
           "expr": "max by (job, instance) (probe_success{instance=\"http://localhost:8000/\"})",
           "refId": "A",
-          "legendFormat": "Grafana MCP"
+          "legendFormat": "Dashboard MCP"
         }
       ],
       "fieldConfig": {
@@ -482,7 +482,7 @@
         {
           "expr": "max by (job, instance) (probe_success{instance=\"http://localhost:8002/\"})",
           "refId": "A",
-          "legendFormat": "Knowledge Base MCP"
+          "legendFormat": "Knowledge Base Service"
         }
       ],
       "fieldConfig": {
@@ -533,7 +533,7 @@
         {
           "expr": "max by (job, instance) (probe_success{job=\"blackbox_tcp\"})",
           "refId": "A",
-          "legendFormat": "Promtail"
+          "legendFormat": "Legacy Syslog Collector"
         }
       ],
       "fieldConfig": {
@@ -976,7 +976,7 @@
       "targets": [
         {
           "expr": "max by (instance) (probe_success{job=\"blackbox\",instance=\"http://localhost:18000/health\"})",
-          "legendFormat": "Runner",
+          "legendFormat": "Config Mgmt Service",
           "refId": "A"
         }
       ],

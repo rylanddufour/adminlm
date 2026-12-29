@@ -54,8 +54,8 @@ st.caption(
 section_header("Quick links")
 ql1, ql2 = st.columns(2)
 quicklinks = dict(settings.quicklinks)
-ql1.link_button("Open Grafana", quicklinks.get("Open Grafana", settings.grafana_url), use_container_width=True)
-ql2.link_button("Open Hermes Dashboard", quicklinks.get("Open Hermes Dashboard", settings.hermes_url), use_container_width=True)
+ql1.link_button("Open Dashboard Service", quicklinks.get("Open Dashboard Service", settings.grafana_url), use_container_width=True)
+ql2.link_button("Open AI Agent Service", quicklinks.get("Open AI Agent Service", settings.hermes_url), use_container_width=True)
 # BACKLOG #73 item 6b: Open KB MCP button removed. KB is a v1.0 read-only
 # inventory of the agent's playbooks/notes; surfacing the raw MCP endpoint
 # at the operator didn't earn its keep (operators go through KB Search in
