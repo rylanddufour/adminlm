@@ -4321,6 +4321,23 @@ except Exception:
             log_warn "  ✗ Ansible Runner: HTTP $runner_code (expected 200; check 'docker ps | grep adminlm-ansible-runner' and runner logs at /home/ansible/.hermes/logs/adminlm-ansible/runner.log)"
             errors=$((errors+1))
         fi
+        # BACKLOG #65 / Issue #110 — adminlm-ansible running-state assertion.
+        # ansible-runner talks to adminlm-ansible via the docker socket; if
+        # adminlm-ansible is down or in a restart loop, the runner's /health
+        # returns 503 (the warning above already fires for that path) — but
+        # we ALSO want to surface the root cause explicitly so operators know
+        # which container to restart. adminlm-ansible is a `sleep infinity`
+        # runner container; it has no HTTP healthcheck, so liveness ==
+        # State.Running. `docker inspect` returns `true` iff the container is
+        # up; missing/stopped/paused all warn.
+        local ansible_running
+        ansible_running=$(sg docker -c "docker inspect --format='{{.State.Running}}' adminlm-ansible" 2>/dev/null || echo "missing")
+        if [ "$ansible_running" = "true" ]; then
+            log_success "  ✓ adminlm-ansible: running (liveness)"
+        else
+            log_warn "  ✗ adminlm-ansible: state=$ansible_running (Run Playbook backend container; check 'docker ps | grep adminlm-ansible' and 'docker logs adminlm-ansible')"
+            errors=$((errors+1))
+        fi
         # Hermes API server: 200 with key, 401 without. We pass the key from
         # the env (provision_api_server_key exported it earlier in main()).
         local api_code
