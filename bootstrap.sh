@@ -13,6 +13,7 @@
 #   curl ... | bash    # Prompts for API key and provider
 
 set -e
+set -o pipefail
 
 # ============================================
 # Version Sentinel — refuse auto-upgrade across versions.

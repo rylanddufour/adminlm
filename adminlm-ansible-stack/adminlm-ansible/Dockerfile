@@ -54,10 +54,29 @@ RUN pip install --no-cache-dir \
 #   ansible.windows    — Windows host automation (WinRM)
 #   community.general  — Misc modules (apt, yum, service, file, etc.)
 # Full OEM coverage is BACKLOG #59 territory.
-RUN ansible-galaxy collection install \
+#
+# galaxy.ansible.com is flaky — see GitHub issue #113. On transient
+# HTTP 5xx (we hit a 503 today), retry with exponential backoff before
+# giving up. After 3 failures we exit non-zero so the image build
+# surfaces the error instead of producing a silently broken image.
+RUN set -e; \
+    max_attempts=3; \
+    attempt=1; \
+    backoff=5; \
+    until ansible-galaxy collection install \
         cisco.ios:==6.1.0 \
         ansible.windows:==2.2.0 \
-        community.general:==8.4.0
+        community.general:==8.4.0; do \
+        rc=$?; \
+        if [ "$attempt" -ge "$max_attempts" ]; then \
+            echo "ansible-galaxy collection install failed after ${max_attempts} attempts (last exit code: ${rc})" >&2; \
+            exit "$rc"; \
+        fi; \
+        echo "ansible-galaxy collection install attempt ${attempt}/${max_attempts} failed (exit ${rc}); retrying in ${backoff}s..." >&2; \
+        sleep "$backoff"; \
+        attempt=$((attempt + 1)); \
+        backoff=$((backoff * 3)); \
+    done
 
 # Working directory inside the container — keep it predictable so the
 # runner can pass relative paths that resolve correctly.
