@@ -583,8 +583,186 @@ install_docker() {
 }
 
 # ============================================
+# Docker log rotation
+# ============================================
+#
+# GitHub #116 — bootstrap must write /etc/docker/daemon.json with json-file
+# log rotation BEFORE any container starts. Without this, every AdminLM
+# install accumulates unbounded container stdout: gstack-iac hit 9.8 GB
+# (Loki container log) and grafana-poc hit 47 GB across 5 containers on
+# 2026-12-31. 10 MB × 3 files = 30 MB per container, ~450 MB worst case
+# for the full 15-container stack — trivial.
+#
+# Order matters: this must run AFTER install_docker returns 0 (docker is
+# installed and running) and BEFORE any `docker compose up -d` call in
+# auto_deploy_stack / deploy_*_stack. New containers inherit the daemon-
+# level defaults; existing containers keep their baked-in driver and
+# need `docker compose up -d --force-recreate` to pick up rotation
+# (handled separately by adminlm-upgrade; not a bootstrap concern).
+#
+# Idempotent: on a re-run where daemon.json already matches the expected
+# config, the function skips the write + restart. On a re-run where
+# /etc/docker/daemon.json exists with different keys, the function
+# overwrites it (bootstrap's scope is new installs; custom keys are not
+# preserved by design).
+
+configure_docker_log_rotation() {
+    log_info "Configuring Docker log rotation (max-size=10m, max-file=3, live-restore=true)..."
+
+    local daemon_json="/etc/docker/daemon.json"
+    # Tracked by force_recreate_stacks_for_log_rotation() at the end of main().
+    # Set to true ONLY when this run actually rewrites daemon.json — a re-run
+    # where the config already matches skips both the write and the recreate.
+    DOCKER_LOG_ROTATION_CHANGED=false
+
+    # Idempotency probe: BOTH `max-size=10m` AND `live-restore=true` must
+    # be present for the skip path. If either is missing (e.g. legacy
+    # installs that only got log rotation but not live-restore, or vice
+    # versa), we rewrite. Two greps are clearer than a multi-line regex
+    # and the daemon.json file is tiny — well worth the cost.
+    if [ -f "$daemon_json" ] && sudo cat "$daemon_json" 2>/dev/null | grep -q '"max-size": "10m"' \
+                              && sudo cat "$daemon_json" 2>/dev/null | grep -q '"live-restore": true'; then
+        log_success "Docker log rotation + live-restore already configured; skipping"
+        return 0
+    fi
+
+    sudo mkdir -p "$(dirname "$daemon_json")"
+    # `<<'EOF'` (quoted) disables shell expansion inside the heredoc —
+    # daemon.json is a static literal, and unquoted heredocs would let
+    # accidental `$` / backtick sequences in future edits break the
+    # JSON. `sudo tee` writes as root; the redirect to /dev/null drops
+    # tee's stdout echo so the JSON doesn't double-print to the log.
+    #
+    # `live-restore: true` (added per Ryland's sign-off on the
+    # grafana-poc manual fix) keeps containers running across docker
+    # daemon restarts — important because the very first daemon restart
+    # triggered by THIS function would otherwise tear down the entire
+    # stack. See: https://docs.docker.com/config/containers/live-restore/
+    sudo tee "$daemon_json" > /dev/null <<'EOF'
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  },
+  "live-restore": true
+}
+EOF
+    sudo chmod 0644 "$daemon_json"
+    DOCKER_LOG_ROTATION_CHANGED=true
+    log_info "Wrote $daemon_json (log-driver=json-file, max-size=10m, max-file=3, live-restore=true)"
+
+    # Restart the daemon so the new defaults take effect for any
+    # containers that start from this point forward. systemctl
+    # is-active is the canonical readiness probe — same pattern as the
+    # hermes-gateway port-bind verification above. Bounded retries
+    # because docker's systemd unit can report Active: activating for
+    # a few seconds on a fresh start.
+    if ! sudo systemctl restart docker; then
+        log_warn "systemctl restart docker failed; containers will start with the Docker default log driver (no rotation)"
+        log_warn "Diagnose: sudo systemctl status docker && sudo journalctl -u docker -n 50"
+        return 0  # not fatal — bootstrap can proceed, but the disk-fill risk persists on this install
+    fi
+
+    local attempt=0 max_attempts=10 wait_s=2
+    while [ "$attempt" -lt "$max_attempts" ]; do
+        attempt=$((attempt + 1))
+        if sudo systemctl is-active --quiet docker; then
+            log_success "Docker daemon restarted; log rotation active"
+            return 0
+        fi
+        sleep "$wait_s"
+    done
+
+    log_warn "Docker daemon did not become active within $((max_attempts * wait_s))s after restart"
+    log_warn "Containers may still start with the Docker default log driver until the daemon fully recovers"
+    return 0  # not fatal
+}
+
+# ============================================
 # Docker Compose
 # ============================================
+#
+# ============================================
+# Docker log rotation — force-recreate existing containers
+# ============================================
+#
+# GitHub #116 — docker daemon-level log config (log-driver / log-opts /
+# live-restore in /etc/docker/daemon.json) does NOT propagate to running
+# containers after `systemctl restart docker`. Each container has its
+# LogConfig baked in at `docker run` / `docker compose up` time and stays
+# that way until the container is destroyed and recreated. Verified on
+# grafana-poc 2026-12-31: daemon.json was rewritten and the daemon was
+# restarted, but `docker inspect <c> --format '{{json .HostConfig.LogConfig}}'`
+# still returned `{"Type":"json-file","Config":{}}` (empty Config) for
+# every container that was running before the change.
+#
+# This function runs at the END of main() (after every deploy_*_stack
+# call) and only does work if configure_docker_log_rotation() actually
+# rewrote daemon.json on this run (tracked via DOCKER_LOG_ROTATION_CHANGED).
+# On a fresh install: no-op (containers don't exist yet, the normal
+# deploy_*_stack calls bring them up with the daemon defaults baked in).
+# On an upgrade where daemon.json was already correct: no-op (flag=false,
+# function returns early).
+# On an upgrade where daemon.json just changed: iterates every running
+# compose project and runs `docker compose -f <cf> up -d --force-recreate`
+# so existing containers inherit the rotation defaults from the new
+# daemon.json. Recovery is per compose project because containers from
+# different stacks have no shared restart lever — `docker compose up -d`
+# on each project's config file is the only way.
+#
+# Wired into main() immediately before verify_installation() so the
+# verify probes see the recreated containers (and their full readiness
+# window).
+
+force_recreate_stacks_for_log_rotation() {
+    # Tracked by configure_docker_log_rotation() above. Set to true ONLY
+    # when that function actually rewrote /etc/docker/daemon.json — a
+    # re-run where the config already matches skips both the write and
+    # the recreate.
+    if [ "${DOCKER_LOG_ROTATION_CHANGED:-false}" != "true" ]; then
+        return 0
+    fi
+
+    log_info "Force-recreating running containers to inherit new Docker log rotation..."
+
+    # Enumerate running compose projects. Each entry: {Name, ConfigFiles}.
+    # ConfigFiles is a JSON array of compose-file paths in Compose v2.20+
+    # and a single string in older versions — handle both via jq.
+    # `sg docker -c` sidesteps the docker-group-not-applied-yet issue that
+    # hits the first docker command run in a fresh SSH session after
+    # install_docker (usermod -aG docker only takes effect on next login).
+    local compose_projects proj proj_name config_files cf_args cf
+    compose_projects=$(sg docker -c "docker compose ls --format json 2>/dev/null" 2>/dev/null \
+                       | jq -c '.[] | {Name: .Name, ConfigFiles: .ConfigFiles}' 2>/dev/null)
+    if [ -z "$compose_projects" ]; then
+        log_warn "docker compose ls returned no projects; cannot force-recreate"
+        log_warn "Containers may need manual 'docker compose -f <file> up -d --force-recreate' to inherit log rotation"
+        return 0
+    fi
+
+    while IFS= read -r proj; do
+        [ -n "$proj" ] || continue
+        proj_name=$(echo "$proj" | jq -r '.Name')
+        # ConfigFiles can be an array or a single string depending on
+        # docker compose version. Normalize to a space-separated list.
+        config_files=$(echo "$proj" | jq -r '.ConfigFiles | if type=="array" then join(" ") else . end' 2>/dev/null)
+        cf_args=""
+        for cf in $config_files; do
+            cf_args="$cf_args -f $cf"
+        done
+
+        log_info "Force-recreating compose project: $proj_name"
+        if sg docker -c "docker compose $cf_args up -d --force-recreate" 2>&1 | tail -20; then
+            log_success "  ✓ $proj_name recreated"
+        else
+            log_warn "  ! $proj_name recreate failed; containers may still have old LogConfig"
+            log_warn "    Manual recovery: docker compose $cf_args up -d --force-recreate"
+        fi
+    done <<< "$compose_projects"
+
+    log_success "Force-recreate complete for all compose projects"
+}
 
 install_docker_compose() {
     log_info "Checking Docker Compose..."
@@ -4545,6 +4723,12 @@ main() {
 
     check_prerequisites
     install_docker
+    # GH #116 — write /etc/docker/daemon.json + restart docker BEFORE any
+    # `docker compose up -d` later in main() so every container inherits
+    # the json-file rotation defaults. New installs are protected from
+    # the start (gstack-iac and grafana-poc both hit the disk-fill pattern
+    # without this).
+    configure_docker_log_rotation
     install_docker_compose
     install_hermes
     # Node is managed by `hermes pm install node` (invoked by the
@@ -4745,6 +4929,15 @@ main() {
     # their install summary and the blackbox + Prom chain runs end-to-end
     # before they start exploring. Non-fatal — cron will retry at 02:00.
     kickoff_inventory_discovery
+
+    # GH #116 — if configure_docker_log_rotation() above rewrote
+    # daemon.json, force-recreate every compose project so existing
+    # containers pick up the new daemon-level log rotation. No-op on a
+    # fresh install (no containers to recreate) and on re-runs where
+    # daemon.json already matched (the function returns early via the
+    # DOCKER_LOG_ROTATION_CHANGED flag). Runs BEFORE verify_installation
+    # so the verify probes see the recreated containers.
+    force_recreate_stacks_for_log_rotation
 
     verify_installation
 }
