@@ -1,4 +1,4 @@
-# AdminLM Developer-Team Workflow — 6 Steps (v2, 2026-12-22)
+# AdminLM Developer-Team Workflow — 6 Steps (v3, 2026-12-29)
 
 How AdminLM moves a bug or feature from "filed" to "closed." The same 6
 steps for everything; the only thing that varies by issue is *which*
@@ -109,46 +109,79 @@ instance) — Ryland's turn.
 ### Step 4b — Decide if Vault documentation is needed
 
 The **Vault** is `onedrive:obsidian_vaults/agent vault/adminlm_Docs_Diagrams/`
-— the customer and operator-facing docs surface (architecture
-writeups, how-to guides, support references). It mirrors `notes/` +
-`docs/` from the repo via `rclone copyto` (sync hooks in
-`scripts/adminlm-backup.sh`; see BACKLOG #6). The CHANGELOG is a
-quick-glance change log; the Vault is the durable reference a customer
-or a support engineer reads when they need to **understand or operate**
-the change.
+— the customer and operator-facing docs surface (architecture writeups,
+how-to guides, support references). The CHANGELOG is a quick-glance
+change log; the Vault is the durable reference a customer or a support
+engineer reads when they need to **understand or operate** the change.
 
-**Decision tree — answer in order, first YES wins:**
+**Where Step 4b deliverables live:** the Vault directly. They are NOT
+written to the repo's `docs/` directory. The repo's `docs/` is for
+code-adjacent reference (this workflow doc, ARCHITECTURE.md, SECURITY.md);
+the Vault is for the surface a customer or operator reads. The repo's
+`notes/` directory is a separate dev-investigation scratch space and is
+**not** mirrored to the Vault.
+
+(`scripts/adminlm-backup.sh` is the disaster-recovery tarball — Grafana
++ Hermes state + Infisical DB — not a doc sync. Doc-to-Vault transfer is
+a manual `rclone copyto` from the operator workstation, verified by
+md5sum readback.)
+
+**Decision tree — answer all four. Each YES fires its own write.**
 
 | # | Question | If YES → | If NO → |
 |---|---|---|---|
-| 1 | Does the change alter how the platform works (new behavior, new architecture, new config surface, new install/upgrade step)? | Continue to Q2 | Skip Vault — internal-only change |
-| 2 | Is the change visible to the customer as a daily-use "how to" — a new feature, a new operator workflow, a new recovery path, a new thing they need to click through? | **Customer how-to** in `docs/<feature>.md` (e.g. `admin-recovery.md`, `v2_secrets.md`) | Continue to Q3 |
-| 3 | Is the change an architecture-level decision — new service, new data flow, new integration pattern, infra/topology change? | **Architecture doc** in `research/<YYYY-MM-DD>-<topic>.md` (e.g. `2026-08-02-automation-stack-architecture.md`) | Continue to Q4 |
-| 4 | Is the change a config knob / pattern the operator will need during install, upgrade, or support? | **Support / reference doc** in `docs/<topic>.md` (e.g. `multi-host-monitoring.md`, `VM-ADDRESSING-AND-CPU-INCIDENT.md`) | Skip Vault |
+| 1 | Does the change alter how the platform works (new behavior, new architecture, new config surface, new install/upgrade step)? | Continue | Skip Vault — internal-only change |
+| 2 | Is the change visible to the customer as a daily-use "how to" — a new feature, a new operator workflow, a new recovery path, a new thing they need to click through? | **Customer how-to** at Vault `docs/v<N>_<feature>.md`. **Load the `customer-facing-doc-authoring` skill first.** | No customer how-to |
+| 3 | Is the change an architecture-level decision — new service, new data flow, new integration pattern, infra/topology change? | **Architecture doc** at Vault `research/<YYYY-MM-DD>-<topic>.md` | No architecture doc |
+| 4 | Is the change a config knob / pattern the operator will need during install, upgrade, or support? | **Support / reference doc** at Vault `docs/<topic>.md` (no `vN_` prefix — snapshot, commit-anchored; names like `bootstrap.sh`, container names, `set -o pipefail` are fine) | No support doc |
 
-**Who authors Vault content:** workflow owner or coordinator
-profile — NOT the engineer bot. Engineer handles code; the Vault is
-docs, and the workflow-owner/coordinator handles the doc authoring +
-operator sign-off (if needed). The Vault doc lands as part of the
-**same BACKLOG row's resolution** — the row stays open until the Vault
-entry (if any) is committed + mirrored.
+**Q2 triggers the `customer-facing-doc-authoring` skill.** That skill
+owns the customer-facing voice (no internal refs, versioned filenames,
+MD + PDF + DOCX, change-summary appendix). When dispatching Q2 work via
+kanban, pin the skill on the card so the worker force-loads it:
 
-**Worked examples:**
+```python
+kanban_create(
+  title="Write customer-facing how-to for #NN",
+  assignee="<workflow-owner-profile>",
+  skills=["customer-facing-doc-authoring"],
+  ...
+)
+```
+
+Q4 has no governing skill yet — operator/dev voice rules are codified
+ad-hoc until a future workflow patch adds them.
+
+**Who authors Vault content:** workflow owner or coordinator profile —
+NOT the engineer bot. Engineer handles code; the Vault is docs, and the
+workflow-owner/coordinator handles the doc authoring + operator sign-off
+(if needed). The Vault doc lands as part of the **same BACKLOG row's
+resolution** — the row stays open until the Vault entry (if any) is
+mirrored + verified by md5sum readback.
+
+**Workflow trail:** for every issue closed, post a comment with one row
+per Step 4 sub-question (4a status, 4b Q1/Q2/Q3/Q4 with YES/NO and
+artifact path, 5 done Y/N, 6 close method). Even when most rows are N/A,
+the trail is the audit that the workflow ran.
+
+**Worked examples (paths are Vault paths unless noted):**
 
 | BACKLOG row | Decision tree answer | Vault artifact |
 |---|---|---|
 | #89 — drop "Customer" literal from Streamlit Home heading | Q1 = NO (cosmetic wording only) | **None.** BACKLOG + CHANGELOG suffice. |
-| #80 — document `scripts/reset_streamlit_admin.sh` | Q1 = YES, Q2 = YES | `docs/admin-recovery.md` |
-| #94 — Infisical customer secret store | Q1 = YES, Q2 = YES, Q3 = YES, Q4 = YES | `research/<date>-infisical-architecture.md` + `docs/v2_secrets.md` + `SECURITY.md` rewrite + `ARCHITECTURE.md` new section |
+| #80 — document `scripts/reset_streamlit_admin.sh` | Q1 = YES, Q2 = YES | `docs/v2_admin-recovery.md` |
+| #94 — Infisical customer secret store | Q1 = YES, Q2 = YES, Q3 = YES, Q4 = YES | `research/<date>-infisical-architecture.md` + `docs/v2_secrets.md` + `SECURITY.md` rewrite + `ARCHITECTURE.md` new section (last two are repo edits, not Vault) |
 | #35 — multi-host observability | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES | `docs/multi-host-monitoring.md` |
 | #87 — `prometheus.yml` hardcoded-IP fix | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES (operator hit it on install) | Internal-only fix; the support angle is captured in the #100 structural-fix row, not #87 itself |
+| #110 — `verify_installation()` service coverage | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES | `docs/verify-installation.md` |
+| #113 — adminlm-ansible pipefail + galaxy retry | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES | `docs/adminlm-ansible-deploy.md` |
 
 **Tracking the Vault entry in the repo:** since the Vault lives in
 OneDrive (not git), add a one-line cross-ref to the resolved BACKLOG
 row's Related section pointing at the Vault path
 (`onedrive:obsidian_vaults/agent vault/adminlm_Docs_Diagrams/<file>.md`).
 That way the repo's BACKLOG.md stays the single index of "what shipped
-+ where the customer-facing doc lives."
++ where the Vault doc lives."
 
 ---
 
@@ -194,6 +227,19 @@ Updates from the v1 draft Ryland printed 2026-12-22:
 | 4 | Workflow-owner-not-engineer rule, exact RESOLVED format, GitHub cross-ref, **Vault docs decision tree (4b)** |
 | 5 | "re-run bootstrap.sh" caveat for bootstrap-time fixes |
 | 6 | Label transitions, manual-close pattern for direct-merge fixes |
+
+## What changed in v3
+
+Updates from v2 (2026-12-29):
+
+| Area | What changed | Why |
+|---|---|---|
+| 4b tree | Replaced "first YES wins" with AND-logic — each Q2/Q3/Q4 YES fires its own write | A single change can legitimately need a customer how-to AND an architecture decision doc AND an operator support reference. First-YES-wins dropped legitimate artifacts. |
+| 4b paths | All Step 4b deliverables now land directly in the Vault (`onedrive:.../adminlm_Docs_Diagrams/`). Repo `docs/` is no longer a Step 4b target. | Repo `docs/` was being polluted with operator/dev troubleshooting docs that didn't belong there; the customer/operator read surface is the Vault. |
+| 4b false claim | Removed the "Vault mirrors repo `notes/` + `docs/` via `scripts/adminlm-backup.sh`" claim. That script is the disaster-recovery tarball, not a doc sync. Doc-to-Vault is manual `rclone copyto`. | The claim was wrong and would have misled any future agent reading the workflow. |
+| 4b Q2 trigger | Added explicit "load `customer-facing-doc-authoring` skill first" instruction for Q2 YES, plus a kanban `skills=["customer-facing-doc-authoring"]` pin pattern | Agents can't reliably infer from the rule alone which skill governs customer-facing copy; the rule now names it. |
+| 4b workflow trail | Added "post a workflow-trail comment per closed issue" rule for Step 4b | "No doc needed" decisions were not auditable. The comment is the trail. |
+| 4b worked examples | Added #110 + #113 rows showing the AND-logic + Vault-only path in action | Concrete anchor for future Step 4b authoring. |
 
 ## Related
 
