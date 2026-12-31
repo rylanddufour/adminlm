@@ -131,7 +131,7 @@ md5sum readback.)
 | # | Question | If YES → | If NO → |
 |---|---|---|---|
 | 1 | Does the change alter how the platform works (new behavior, new architecture, new config surface, new install/upgrade step)? | Continue | Skip Vault — internal-only change |
-| 2 | Is the change visible to the customer as a daily-use "how to" — a new feature, a new operator workflow, a new recovery path, a new thing they need to click through? | **Customer how-to** at Vault `docs/v<N>_<feature>.md`. **Load the `customer-facing-doc-authoring` skill first.** | No customer how-to |
+| 2 | Is the change visible to the customer as a daily-use "how to" — a new feature, a new operator workflow, a new recovery path, a new thing they need to click through? | **Customer how-to** at Vault `customer/v<N>_<feature>.md` (active; archive older versions to `customer/customer_archive/`). **Load the `customer-facing-doc-authoring` skill first.** | No customer how-to |
 | 3 | Is the change an architecture-level decision — new service, new data flow, new integration pattern, infra/topology change? | **Architecture doc** at Vault `research/<YYYY-MM-DD>-<topic>.md` (use the Q3 template below) | No architecture doc |
 | 4 | Does this fix introduce a **NEW failure mode** the operator will hit on install/upgrade/support that needs a recovery story? | **Support / reference doc** at Vault `docs/<topic>.md` (no `vN_` prefix — commit-anchored snapshot; names like `bootstrap.sh`, container names, `set -o pipefail` are fine; use the Q4 template below) | No support doc |
 
@@ -169,8 +169,8 @@ the trail is the audit that the workflow ran.
 | BACKLOG row | Decision tree answer | Vault artifact |
 |---|---|---|
 | #89 — drop "Customer" literal from Streamlit Home heading | Q1 = NO (cosmetic wording only) | **None.** BACKLOG + CHANGELOG suffice. |
-| #80 — document `scripts/reset_streamlit_admin.sh` | Q1 = YES, Q2 = YES | `docs/v2_admin-recovery.md` |
-| #94 — Infisical customer secret store | Q1 = YES, Q2 = YES, Q3 = YES, Q4 = YES | `research/<date>-infisical-architecture.md` + `docs/v2_secrets.md` + `SECURITY.md` rewrite + `ARCHITECTURE.md` new section (last two are repo edits, not Vault) |
+| #80 — document `scripts/reset_streamlit_admin.sh` | Q1 = YES, Q2 = YES | `customer/v2_admin-recovery.md` |
+| #94 — Infisical customer secret store | Q1 = YES, Q2 = YES, Q3 = YES, Q4 = YES | `research/<date>-infisical-architecture.md` + `customer/v2_secrets.md` + `SECURITY.md` rewrite + `ARCHITECTURE.md` new section (last two are repo edits, not Vault) |
 | #35 — multi-host observability | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES | `docs/multi-host-monitoring.md` |
 | #87 — `prometheus.yml` hardcoded-IP fix | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES (operator hit it on install) | Internal-only fix; the support angle is captured in the #100 structural-fix row, not #87 itself |
 | #110 — `verify_installation()` service coverage | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES | `docs/verify-installation.md` |
@@ -318,7 +318,7 @@ or write a new Q4 doc if the failure modes shifted:
 
 | | Q2 (customer) | Q3 (architecture) | Q4 (operator/dev) |
 |---|---|---|---|
-| Filename | `v<N>_<feature>.md` (versioned) | `<YYYY-MM-DD>-<topic>.md` (dated snapshot) | `<topic>.md` (commit-anchored snapshot) |
+| Filename | `customer/v<N>_<feature>.md` (versioned; old versions in `customer/customer_archive/`) | `<YYYY-MM-DD>-<topic>.md` (dated snapshot) | `<topic>.md` (commit-anchored snapshot) |
 | Frontmatter anchor | `vN_` prefix | status / date / supersedes | anchored-to-commit / anchored-to-merge |
 | Audience | customer reading dashboard | engineer/architect reading design | operator running install/upgrade |
 | Can name `bootstrap.sh` | NO | YES | YES |
@@ -421,6 +421,7 @@ Updates from v4 (2026-12-29):
 | 4b Q4 trigger | Tightened from "config knob / pattern the operator will need during install/upgrade/support" to "does this fix introduce a NEW failure mode the operator will hit on install/upgrade/support that needs a recovery story?" | Old trigger fired too broadly — almost every change touched operator-facing config. New trigger fires only when there's a new failure mode worth a recovery story; routine fixes stay in the issue thread + commit + CHANGELOG. |
 | 4b Q4 template | Added a Q4 doc structure (What this covers, Symptoms, Recovery, Diagnostic checklist, When this doc goes stale, References) with no `[skip if N/A]` — every section is required even if brief. Anchored-to-commit / anchored-to-merge in YAML frontmatter; `superseded-by` for when the code changes invalidate this doc. | The two existing Q4 docs (`verify-installation.md`, `adminlm-ansible-deploy.md`) had consistent shape but no template; future Q4 docs needed a structure to follow. The commit anchor + "When this doc goes stale" section are the load-bearing pieces — without them Q4 docs silently rot when the code changes. |
 | 4b Q4 voice rules | Added a comparison table (Q2 vs Q3 vs Q4) capturing the audience / voice differences: Q4 may name `bootstrap.sh`, container names, `set -o pipefail`; no version prefix; no multi-format publish | Q4 has a distinct voice from Q2 (customer-facing) and Q3 (architecture decision) but it wasn't documented anywhere; future authors would conflate the three without an explicit comparison. |
+| 4b Q2 path | Aligned Q2 path with the Vault restructure: `customer/v<N>_<feature>.md` (active; archive older versions to `customer/customer_archive/`) — replaces `docs/v<N>_<feature>.md` | The Vault `customer/` subdir was added (Dec 31, 2026) to separate customer-facing docs from operator/dev `docs/`. Workflow doc had been stale relative to the new layout since round 1. Worked examples (#80, #94) updated to match. |
 
 ## Related
 
