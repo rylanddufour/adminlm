@@ -1,4 +1,4 @@
-# AdminLM Developer-Team Workflow — 6 Steps (v4, 2026-12-29)
+# AdminLM Developer-Team Workflow — 6 Steps (v5, 2026-12-29)
 
 How AdminLM moves a bug or feature from "filed" to "closed." The same 6
 steps for everything; the only thing that varies by issue is *which*
@@ -133,7 +133,7 @@ md5sum readback.)
 | 1 | Does the change alter how the platform works (new behavior, new architecture, new config surface, new install/upgrade step)? | Continue | Skip Vault — internal-only change |
 | 2 | Is the change visible to the customer as a daily-use "how to" — a new feature, a new operator workflow, a new recovery path, a new thing they need to click through? | **Customer how-to** at Vault `docs/v<N>_<feature>.md`. **Load the `customer-facing-doc-authoring` skill first.** | No customer how-to |
 | 3 | Is the change an architecture-level decision — new service, new data flow, new integration pattern, infra/topology change? | **Architecture doc** at Vault `research/<YYYY-MM-DD>-<topic>.md` (use the Q3 template below) | No architecture doc |
-| 4 | Is the change a config knob / pattern the operator will need during install, upgrade, or support? | **Support / reference doc** at Vault `docs/<topic>.md` (no `vN_` prefix — snapshot, commit-anchored; names like `bootstrap.sh`, container names, `set -o pipefail` are fine) | No support doc |
+| 4 | Does this fix introduce a **NEW failure mode** the operator will hit on install/upgrade/support that needs a recovery story? | **Support / reference doc** at Vault `docs/<topic>.md` (no `vN_` prefix — commit-anchored snapshot; names like `bootstrap.sh`, container names, `set -o pipefail` are fine; use the Q4 template below) | No support doc |
 
 **Q2 triggers the `customer-facing-doc-authoring` skill.** That skill
 owns the customer-facing voice (no internal refs, versioned filenames,
@@ -253,6 +253,92 @@ static-site tooling). A markdown table reads slightly better raw but
 requires parsing to extract fields. Per the workflow doc audience
 shift (most future reading by AI agents), YAML is the better trade.
 
+**Q4 template (support / reference docs):** when Q4 fires, the
+deliverable is a Vault `docs/<topic>.md` doc — a commit-anchored
+snapshot tied to the fix that introduced the failure mode. Use this
+structure:
+
+```markdown
+---
+title: <troubleshooting topic>
+anchored-to-commit: <sha>            # commit that introduced this fix
+anchored-to-merge: <sha>             # merge commit on main
+related-issue: #NN
+related-backlog: #NN                 # if applicable
+related-vault:                       # cross-refs to other Q3/Q4 docs
+  - <path to related Q4>
+  - <path to related Q3>
+audience: operator / engineer
+superseded-by: <link to newer Q4, or none>
+---
+
+# <Title>
+
+## What this covers
+One paragraph: what system/area, what failure modes this doc covers.
+
+## Symptoms
+
+### <Symptom 1>
+What the operator sees (commands + actual output):
+```bash
+$ <command>
+<output>
+```
+What it means: <root cause class>.
+
+### <Symptom 2>
+...
+
+## Recovery
+
+### <Scenario 1: most common>
+Step-by-step commands (copy-paste-ready).
+
+### <Scenario 2: edge case>
+...
+
+## Diagnostic checklist
+Numbered ad-hoc triage commands.
+
+## When this doc goes stale  (REQUIRED — Q4 docs are commit-anchored)
+This doc is anchored to commit <sha>. If any of these change,
+re-verify and update `anchored-to-commit` + `anchored-to-merge`,
+or write a new Q4 doc if the failure modes shifted:
+- <file 1>
+- <file 2>
+
+## References
+- Issue / PR
+- BACKLOG row (if applicable)
+- Related Vault docs (Q3 / Q4 cross-refs)
+```
+
+**Q4 voice rules** (distinct from Q2 and Q3):
+
+| | Q2 (customer) | Q3 (architecture) | Q4 (operator/dev) |
+|---|---|---|---|
+| Filename | `v<N>_<feature>.md` (versioned) | `<YYYY-MM-DD>-<topic>.md` (dated snapshot) | `<topic>.md` (commit-anchored snapshot) |
+| Frontmatter anchor | `vN_` prefix | status / date / supersedes | anchored-to-commit / anchored-to-merge |
+| Audience | customer reading dashboard | engineer/architect reading design | operator running install/upgrade |
+| Can name `bootstrap.sh` | NO | YES | YES |
+| Can name container `adminlm-ansible` | NO | YES | YES |
+| Can name `set -o pipefail` | NO | YES | YES |
+| Length budget | 1–3 pages, template-guarded | 1–3 pages, template-guarded | 1–3 pages, command-heavy |
+| Multi-format publish (PDF + DOCX) | YES | NO | NO |
+
+Q4 has no `[skip if N/A]` sections — every section above is required
+even if brief. The "When this doc goes stale" section is load-bearing:
+without it the doc silently rots when the code changes.
+
+**Q4 trigger tightening:** the old trigger ("config knob / pattern
+the operator will need during install, upgrade, or support") fired
+too broadly — almost every change touched operator-facing config. The
+new trigger fires only when the fix introduces a NEW failure mode
+worth a recovery story. Bug fixes that don't introduce new failure
+modes don't need a Q4 doc; the issue thread + commit + CHANGELOG
+cover them.
+
 **Tracking the Vault entry in the repo:** since the Vault lives in
 OneDrive (not git), add a one-line cross-ref to the resolved BACKLOG
 row's Related section pointing at the Vault path
@@ -325,6 +411,16 @@ Updates from v3 (2026-12-29):
 | Area | What changed | Why |
 |---|---|---|
 | 4b Q3 template | Added a full Q3 doc structure (Exec Summary, System Context & Containers, Data Model & Flow, API Contracts, Cross-Cutting, Risks & Trade-offs, ADRs, Out of Scope, Implications, Open Questions, References) with section-level `[skip if N/A]` markers and a YAML frontmatter for machine-parseable metadata | Q3 docs were being written ad-hoc with no consistent structure; the Infisical doc (#94) had the right content but no C4/ADR framing. The template forces the load-bearing sections (Exec Summary, ADRs, Out of Scope, Implications, References) and makes optional sections explicit-N/A rather than silently dropped. |
+
+## What changed in v5
+
+Updates from v4 (2026-12-29):
+
+| Area | What changed | Why |
+|---|---|---|
+| 4b Q4 trigger | Tightened from "config knob / pattern the operator will need during install/upgrade/support" to "does this fix introduce a NEW failure mode the operator will hit on install/upgrade/support that needs a recovery story?" | Old trigger fired too broadly — almost every change touched operator-facing config. New trigger fires only when there's a new failure mode worth a recovery story; routine fixes stay in the issue thread + commit + CHANGELOG. |
+| 4b Q4 template | Added a Q4 doc structure (What this covers, Symptoms, Recovery, Diagnostic checklist, When this doc goes stale, References) with no `[skip if N/A]` — every section is required even if brief. Anchored-to-commit / anchored-to-merge in YAML frontmatter; `superseded-by` for when the code changes invalidate this doc. | The two existing Q4 docs (`verify-installation.md`, `adminlm-ansible-deploy.md`) had consistent shape but no template; future Q4 docs needed a structure to follow. The commit anchor + "When this doc goes stale" section are the load-bearing pieces — without them Q4 docs silently rot when the code changes. |
+| 4b Q4 voice rules | Added a comparison table (Q2 vs Q3 vs Q4) capturing the audience / voice differences: Q4 may name `bootstrap.sh`, container names, `set -o pipefail`; no version prefix; no multi-format publish | Q4 has a distinct voice from Q2 (customer-facing) and Q3 (architecture decision) but it wasn't documented anywhere; future authors would conflate the three without an explicit comparison. |
 
 ## Related
 
