@@ -1,4 +1,4 @@
-# AdminLM Developer-Team Workflow — 6 Steps (v3, 2026-12-29)
+# AdminLM Developer-Team Workflow — 6 Steps (v4, 2026-12-29)
 
 How AdminLM moves a bug or feature from "filed" to "closed." The same 6
 steps for everything; the only thing that varies by issue is *which*
@@ -132,7 +132,7 @@ md5sum readback.)
 |---|---|---|---|
 | 1 | Does the change alter how the platform works (new behavior, new architecture, new config surface, new install/upgrade step)? | Continue | Skip Vault — internal-only change |
 | 2 | Is the change visible to the customer as a daily-use "how to" — a new feature, a new operator workflow, a new recovery path, a new thing they need to click through? | **Customer how-to** at Vault `docs/v<N>_<feature>.md`. **Load the `customer-facing-doc-authoring` skill first.** | No customer how-to |
-| 3 | Is the change an architecture-level decision — new service, new data flow, new integration pattern, infra/topology change? | **Architecture doc** at Vault `research/<YYYY-MM-DD>-<topic>.md` | No architecture doc |
+| 3 | Is the change an architecture-level decision — new service, new data flow, new integration pattern, infra/topology change? | **Architecture doc** at Vault `research/<YYYY-MM-DD>-<topic>.md` (use the Q3 template below) | No architecture doc |
 | 4 | Is the change a config knob / pattern the operator will need during install, upgrade, or support? | **Support / reference doc** at Vault `docs/<topic>.md` (no `vN_` prefix — snapshot, commit-anchored; names like `bootstrap.sh`, container names, `set -o pipefail` are fine) | No support doc |
 
 **Q2 triggers the `customer-facing-doc-authoring` skill.** That skill
@@ -175,6 +175,83 @@ the trail is the audit that the workflow ran.
 | #87 — `prometheus.yml` hardcoded-IP fix | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES (operator hit it on install) | Internal-only fix; the support angle is captured in the #100 structural-fix row, not #87 itself |
 | #110 — `verify_installation()` service coverage | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES | `docs/verify-installation.md` |
 | #113 — adminlm-ansible pipefail + galaxy retry | Q1 = YES, Q2 = NO, Q3 = NO, Q4 = YES | `docs/adminlm-ansible-deploy.md` |
+
+**Q3 template (research docs):** when Q3 fires, the deliverable is a
+Vault `research/<YYYY-MM-DD>-<topic>.md` doc. Use this structure:
+
+```markdown
+---
+status: Proposed | Accepted | Superseded
+date: YYYY-MM-DD
+author: <name or profile>
+supersedes: <link to older Q3 doc, or none>
+superseded-by: <link to newer Q3 doc, or none>
+related-backlog: #NN
+---
+
+# <Title> (Q3 architecture decision)
+
+## Executive Summary
+3–5 sentences: business problem, high-level solution, primary
+architectural drivers.
+
+## System Context & Containers       [skip if N/A]
+C4 Level 1 (system context) + Level 2 (containers) as Mermaid diagrams.
+External users/systems on L1; deployable units (APIs, DBs, queues,
+frontends) on L2.
+
+## Data Model & Flow                  [skip if N/A]
+Core entities, storage choices (SQL vs NoSQL), data ownership, sequence
+diagrams (Mermaid) for critical user journeys.
+
+## API & Integration Contracts        [skip if N/A]
+Key endpoints, event schemas, auth methods (OAuth / JWT / mTLS),
+third-party dependencies.
+
+## Cross-Cutting Concerns             [skip if N/A]
+How this decision interacts with auth / logging / monitoring / error
+handling / performance patterns across the system.
+
+## Risks & Trade-offs
+What could go wrong with this specific decision. What we gave up by
+picking it. Mitigations (if any).
+
+## Architecture Decision Records
+One block per major choice. Each block: context, decision, alternatives
+considered (with one-line rejection rationale), consequences.
+
+| # | Decision | Alternatives (and why not) | Consequences |
+|---|---|---|---|
+| 1 | <what> | a) X — too heavy; b) Y — license; c) Z — unmaintained | <now-locked-in, now-easier, now-harder> |
+
+## Out of Scope
+Explicit list of what this decision does NOT cover. Future readers
+must not infer coverage from this doc.
+
+## Implications / Consequences
+What flows from this decision. Cross-references to affected BACKLOG
+rows / components / future work.
+
+## Open Questions                    [skip if N/A]
+What's still being figured out. Each row: question, owner, status.
+
+## References
+- BACKLOG row(s)
+- Related Q3 docs (prior + next)
+- Code paths touched
+```
+
+**Section N/A convention:** sections marked `[skip if N/A]` are kept
+as headers with a one-line `N/A — <reason>` so reviewers can confirm
+the author considered them (vs. silently dropped them). Required
+sections (Exec Summary, Risks & Trade-offs, ADRs, Out of Scope,
+Implications, References) are always present even if brief.
+
+**YAML frontmatter rationale:** metadata in YAML is machine-parseable
+by AI agents and tools (Obsidian properties, search indexers, future
+static-site tooling). A markdown table reads slightly better raw but
+requires parsing to extract fields. Per the workflow doc audience
+shift (most future reading by AI agents), YAML is the better trade.
 
 **Tracking the Vault entry in the repo:** since the Vault lives in
 OneDrive (not git), add a one-line cross-ref to the resolved BACKLOG
@@ -240,6 +317,14 @@ Updates from v2 (2026-12-29):
 | 4b Q2 trigger | Added explicit "load `customer-facing-doc-authoring` skill first" instruction for Q2 YES, plus a kanban `skills=["customer-facing-doc-authoring"]` pin pattern | Agents can't reliably infer from the rule alone which skill governs customer-facing copy; the rule now names it. |
 | 4b workflow trail | Added "post a workflow-trail comment per closed issue" rule for Step 4b | "No doc needed" decisions were not auditable. The comment is the trail. |
 | 4b worked examples | Added #110 + #113 rows showing the AND-logic + Vault-only path in action | Concrete anchor for future Step 4b authoring. |
+
+## What changed in v4
+
+Updates from v3 (2026-12-29):
+
+| Area | What changed | Why |
+|---|---|---|
+| 4b Q3 template | Added a full Q3 doc structure (Exec Summary, System Context & Containers, Data Model & Flow, API Contracts, Cross-Cutting, Risks & Trade-offs, ADRs, Out of Scope, Implications, Open Questions, References) with section-level `[skip if N/A]` markers and a YAML frontmatter for machine-parseable metadata | Q3 docs were being written ad-hoc with no consistent structure; the Infisical doc (#94) had the right content but no C4/ADR framing. The template forces the load-bearing sections (Exec Summary, ADRs, Out of Scope, Implications, References) and makes optional sections explicit-N/A rather than silently dropped. |
 
 ## Related
 
